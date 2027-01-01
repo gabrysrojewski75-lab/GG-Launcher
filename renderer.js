@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Launch elements
   const versionSelect = document.getElementById('version-select');
+  const loaderSelect = document.getElementById('loader-select');
   const btnLaunch = document.getElementById('btn-launch');
   const progressContainer = document.getElementById('progress-container');
   const progressStatus = document.getElementById('progress-status');
@@ -46,6 +47,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const gameHeightInput = document.getElementById('game-height');
   const btnSaveSettings = document.getElementById('btn-save-settings');
   const btnResetSettings = document.getElementById('btn-reset-settings');
+  const themeSwatchBtns = document.querySelectorAll('.theme-swatch-btn');
+  const toggleLiteMode = document.getElementById('toggle-lite-mode');
+  const toggleHideOnLaunch = document.getElementById('toggle-hide-on-launch');
+  const toggleFpsBoost = document.getElementById('toggle-fps-boost');
+  const toggleFpsOptimizeOptions = document.getElementById('toggle-fps-optimize-options');
+  const btnInstallFpsMods = document.getElementById('btn-install-fps-mods');
+  const btnFpsRestoreOptions = document.getElementById('btn-fps-restore-options');
+  const fpsBoostStatus = document.getElementById('fps-boost-status');
+  const badgeFpsBoost = document.getElementById('badge-fps-boost');
+  const badgeLiteMode = document.getElementById('badge-lite-mode');
 
   // Console elements
   const consoleOutput = document.getElementById('console-output');
@@ -70,8 +81,176 @@ document.addEventListener('DOMContentLoaded', () => {
     filterReleases: true,
     filterSnapshots: false,
     filterBetas: false,
-    filterAlphas: false
+    filterAlphas: false,
+    bgTheme: 'black',
+    liteMode: false,
+    hideOnLaunch: true,
+    fpsBoost: true,
+    fpsOptimizeOptions: true,
+    lastPlayedVersion: '',
+    lastPlayedLoader: 'Vanilla'
   };
+
+  const VALID_BG_THEMES = ['red', 'blue', 'green', 'pink', 'purple', 'white', 'black', 'cyan', 'orange', 'gold', 'emerald', 'sunset', 'cyber', 'sylwester'];
+
+  // ─── Seasonal New Year's Eve Fireworks (v1.0.4 only - remove in v1.0.5) ───
+  const sylwesterCanvas = document.getElementById('sylwester-canvas');
+  let fireworksRafId = null;
+  let fireworksTimer = null;
+  let fwRockets = [];
+  let fwParticles = [];
+
+  function stopFireworks() {
+    if (fireworksRafId) {
+      cancelAnimationFrame(fireworksRafId);
+      fireworksRafId = null;
+    }
+    if (fireworksTimer) {
+      clearInterval(fireworksTimer);
+      fireworksTimer = null;
+    }
+    fwRockets = [];
+    fwParticles = [];
+    if (sylwesterCanvas) {
+      sylwesterCanvas.classList.add('hidden');
+      const ctx = sylwesterCanvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, sylwesterCanvas.width, sylwesterCanvas.height);
+    }
+  }
+
+  function startFireworks() {
+    if (!sylwesterCanvas) return;
+    if (settings.liteMode) { stopFireworks(); return; }
+    if (fireworksRafId) return;
+
+    const ctx = sylwesterCanvas.getContext('2d');
+    if (!ctx) return;
+
+    sylwesterCanvas.classList.remove('hidden');
+
+    const resize = () => {
+      sylwesterCanvas.width = window.innerWidth;
+      sylwesterCanvas.height = window.innerHeight;
+    };
+    resize();
+    window.addEventListener('resize', resize, { passive: true });
+
+    const palette = ['#facc15', '#fb923c', '#f472b6', '#38bdf8', '#a78bfa', '#4ade80', '#ffffff'];
+
+    const spawnRocket = () => {
+      if (document.body.classList.contains('game-running') || settings.liteMode || settings.bgTheme !== 'sylwester') return;
+      const w = sylwesterCanvas.width || window.innerWidth;
+      const h = sylwesterCanvas.height || window.innerHeight;
+      fwRockets.push({
+        x: w * (0.1 + Math.random() * 0.8),
+        y: h + 10,
+        vx: (Math.random() - 0.5) * 1.8,
+        vy: -(7.5 + Math.random() * 3.5),
+        targetY: h * (0.12 + Math.random() * 0.38),
+        color: palette[Math.floor(Math.random() * palette.length)]
+      });
+    };
+
+    const explode = (x, y, baseColor) => {
+      const count = 36 + Math.floor(Math.random() * 20);
+      const secondColor = palette[Math.floor(Math.random() * palette.length)];
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.15;
+        const speed = 1.6 + Math.random() * 3.8;
+        fwParticles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 1,
+          decay: 0.014 + Math.random() * 0.014,
+          color: Math.random() > 0.3 ? baseColor : secondColor,
+          size: 1.5 + Math.random() * 2
+        });
+      }
+    };
+
+    spawnRocket();
+    fireworksTimer = setInterval(spawnRocket, 950);
+
+    const frame = () => {
+      if (settings.bgTheme !== 'sylwester' || settings.liteMode) {
+        stopFireworks();
+        return;
+      }
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+      ctx.fillRect(0, 0, sylwesterCanvas.width, sylwesterCanvas.height);
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (let i = fwRockets.length - 1; i >= 0; i--) {
+        const r = fwRockets[i];
+        r.x += r.vx;
+        r.y += r.vy;
+        r.vy += 0.07;
+
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = r.color;
+        ctx.fill();
+
+        if (r.y <= r.targetY || r.vy >= -0.5) {
+          explode(r.x, r.y, r.color);
+          fwRockets.splice(i, 1);
+        }
+      }
+
+      for (let i = fwParticles.length - 1; i >= 0; i--) {
+        const p = fwParticles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.05;
+        p.vx *= 0.985;
+        p.life -= p.decay;
+
+        if (p.life <= 0) {
+          fwParticles.splice(i, 1);
+          continue;
+        }
+
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      fireworksRafId = requestAnimationFrame(frame);
+    };
+
+    fireworksRafId = requestAnimationFrame(frame);
+  }
+
+  function applyTheme(themeId) {
+    const t = VALID_BG_THEMES.includes(themeId) ? themeId : 'black';
+    document.body.setAttribute('data-bg-theme', t);
+    themeSwatchBtns.forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-theme') === t);
+    });
+    if (t === 'sylwester' && !settings.liteMode) {
+      startFireworks();
+    } else {
+      stopFireworks();
+    }
+  }
+
+  function applyPerformanceModes() {
+    const isLite = !!settings.liteMode;
+    document.body.classList.toggle('lite-mode', isLite);
+    if (badgeLiteMode) badgeLiteMode.classList.toggle('hidden', !isLite);
+    if (badgeFpsBoost) badgeFpsBoost.classList.toggle('hidden', !settings.fpsBoost);
+    if (settings.bgTheme === 'sylwester' && !isLite) {
+      startFireworks();
+    } else {
+      stopFireworks();
+    }
+  }
 
   // Accounts List database
   let accounts = [];
@@ -173,6 +352,22 @@ document.addEventListener('DOMContentLoaded', () => {
     filterBetas.checked = settings.filterBetas !== undefined ? settings.filterBetas : false;
     filterAlphas.checked = settings.filterAlphas !== undefined ? settings.filterAlphas : false;
 
+    if (!VALID_BG_THEMES.includes(settings.bgTheme)) settings.bgTheme = 'black';
+    if (toggleLiteMode) toggleLiteMode.checked = !!settings.liteMode;
+    if (toggleHideOnLaunch) toggleHideOnLaunch.checked = settings.hideOnLaunch !== undefined ? !!settings.hideOnLaunch : true;
+    if (toggleFpsBoost) toggleFpsBoost.checked = settings.fpsBoost !== undefined ? !!settings.fpsBoost : true;
+    if (toggleFpsOptimizeOptions) toggleFpsOptimizeOptions.checked = settings.fpsOptimizeOptions !== undefined ? !!settings.fpsOptimizeOptions : true;
+
+    applyTheme(settings.bgTheme);
+    applyPerformanceModes();
+
+    if (loaderSelect && (settings.lastPlayedLoader || settings.selectedLoader)) {
+      const targetLoader = (!versionSelect?.value || !versionSelect.value.startsWith('modpack:'))
+        ? (settings.lastPlayedLoader || settings.selectedLoader)
+        : settings.selectedLoader;
+      if (targetLoader) loaderSelect.value = targetLoader;
+    }
+
     // Render active account details
     renderActiveAccount(activeAccount);
   }
@@ -188,9 +383,20 @@ document.addEventListener('DOMContentLoaded', () => {
     settings.filterSnapshots = filterSnapshots.checked;
     settings.filterBetas = filterBetas.checked;
     settings.filterAlphas = filterAlphas.checked;
+    if (toggleLiteMode) settings.liteMode = toggleLiteMode.checked;
+    if (toggleHideOnLaunch) settings.hideOnLaunch = toggleHideOnLaunch.checked;
+    if (toggleFpsBoost) settings.fpsBoost = toggleFpsBoost.checked;
+    if (toggleFpsOptimizeOptions) settings.fpsOptimizeOptions = toggleFpsOptimizeOptions.checked;
+
+    applyTheme(settings.bgTheme);
+    applyPerformanceModes();
     
     if (versionSelect.value && versionSelect.value !== 'loading') {
       settings.selectedVersion = versionSelect.value;
+    }
+
+    if (loaderSelect && loaderSelect.value) {
+      settings.selectedLoader = loaderSelect.value;
     }
 
     localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
@@ -338,7 +544,12 @@ document.addEventListener('DOMContentLoaded', () => {
         filterReleases: true,
         filterSnapshots: false,
         filterBetas: false,
-        filterAlphas: false
+        filterAlphas: false,
+        bgTheme: 'black',
+        liteMode: false,
+        hideOnLaunch: true,
+        fpsBoost: true,
+        fpsOptimizeOptions: true
       };
       localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
       loadSettings();
@@ -351,6 +562,130 @@ document.addEventListener('DOMContentLoaded', () => {
   ramSlider.addEventListener('input', () => {
     ramValue.textContent = ramSlider.value;
   });
+
+  // Theme Color Swatches (live preview + auto-save)
+  themeSwatchBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const themeId = btn.getAttribute('data-theme');
+      if (!VALID_BG_THEMES.includes(themeId)) return;
+      settings.bgTheme = themeId;
+      applyTheme(themeId);
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+      addConsoleLog(`[MOTYW] Zmieniono kolor tła na: ${btn.textContent.trim()}`);
+    });
+  });
+
+  // Low-resource mode & FPS Boost live toggles
+  if (toggleLiteMode) {
+    toggleLiteMode.addEventListener('change', () => {
+      settings.liteMode = toggleLiteMode.checked;
+      applyPerformanceModes();
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+    });
+  }
+  if (toggleHideOnLaunch) {
+    toggleHideOnLaunch.addEventListener('change', () => {
+      settings.hideOnLaunch = toggleHideOnLaunch.checked;
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+    });
+  }
+  if (toggleFpsBoost) {
+    toggleFpsBoost.addEventListener('change', () => {
+      settings.fpsBoost = toggleFpsBoost.checked;
+      applyPerformanceModes();
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+    });
+  }
+  if (toggleFpsOptimizeOptions) {
+    toggleFpsOptimizeOptions.addEventListener('change', () => {
+      settings.fpsOptimizeOptions = toggleFpsOptimizeOptions.checked;
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+    });
+  }
+
+  if (btnFpsRestoreOptions) {
+    btnFpsRestoreOptions.addEventListener('click', async () => {
+      const res = await window.electronAPI.restoreMcOptions({ gameDirectory: settings.gameDir });
+      if (res && res.success) {
+        if (fpsBoostStatus) fpsBoostStatus.textContent = '✓ Przywrócono oryginalny plik options.txt.';
+        addConsoleLog('[FPS BOOST] Przywrócono options.txt z kopii zapasowej.');
+      } else {
+        if (fpsBoostStatus) fpsBoostStatus.textContent = '❌ ' + (res?.error || 'Brak kopii zapasowej.');
+      }
+    });
+  }
+
+  if (btnInstallFpsMods) {
+    btnInstallFpsMods.addEventListener('click', async () => {
+      let targetVer = versionSelect ? versionSelect.value : '1.20.1';
+      let loaderType = loaderSelect ? loaderSelect.value : 'Fabric';
+
+      if (targetVer && targetVer.startsWith('modpack:')) {
+        const mp = modpacks.find(p => p.id === targetVer.substring(8));
+        if (mp) {
+          targetVer = mp.version || '1.20.1';
+          loaderType = mp.loader || 'Fabric';
+        }
+      }
+      if (!targetVer || targetVer === 'loading') targetVer = settings.lastPlayedVersion || '1.21.1';
+      if (targetVer.startsWith('modpack:')) targetVer = '1.21.1';
+
+      // Auto-switch Vanilla -> Fabric so FPS Boost mods actually work in one click!
+      let autoSwitchedToFabric = false;
+      if (!loaderType || loaderType === 'Vanilla') {
+        const activeMp = modpacks.find(p => p.id === selectedModpackId);
+        if (activeMp && activeMp.loader && activeMp.loader !== 'Vanilla') {
+          targetVer = activeMp.version || targetVer;
+          loaderType = activeMp.loader;
+        } else {
+          loaderType = 'Fabric';
+          autoSwitchedToFabric = true;
+          if (loaderSelect) {
+            loaderSelect.disabled = false;
+            loaderSelect.value = 'Fabric';
+          }
+          settings.selectedLoader = 'Fabric';
+          settings.lastPlayedLoader = 'Fabric';
+          localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+        }
+      }
+
+      btnInstallFpsMods.disabled = true;
+      if (fpsBoostStatus) {
+        fpsBoostStatus.textContent = autoSwitchedToFabric
+          ? `Przełączono na Fabric i instalowanie silnika + modów FPS dla ${targetVer}...`
+          : `Pobieranie modów FPS dla ${targetVer} (${loaderType})...`;
+      }
+
+      if (autoSwitchedToFabric && window.electronAPI.installLoader) {
+        const loaderRes = await window.electronAPI.installLoader({
+          gameDirectory: settings.gameDir,
+          loaderType: 'Fabric',
+          gameVersion: targetVer,
+          javaPath: settings.javaPath
+        });
+        if (!loaderRes || !loaderRes.success) {
+          addConsoleLog(`[FPS BOOST WARN] Nie udało się zainstalować Fabric: ${loaderRes?.error || 'nieznany błąd'}`);
+        }
+      }
+
+      const res = await window.electronAPI.installFpsMods({
+        gameDirectory: settings.gameDir,
+        gameVersion: targetVer,
+        loaderType
+      });
+      btnInstallFpsMods.disabled = false;
+
+      if (res && res.success) {
+        const note = autoSwitchedToFabric ? ' (automatycznie ustawiono Fabric!)' : '';
+        if (fpsBoostStatus) fpsBoostStatus.textContent = `✓ Zainstalowano (${res.installed.length}): ${res.installed.join(', ')}${note}`;
+        addConsoleLog(`[FPS BOOST] Zainstalowano mody FPS dla ${targetVer} (${loaderType}): ${res.installed.join(', ')}${note}`);
+      } else {
+        if (fpsBoostStatus) fpsBoostStatus.textContent = '❌ ' + (res?.error || 'Nie udało się zainstalować modów FPS.');
+        addConsoleLog(`[FPS BOOST BŁĄD] ${res?.error || 'Nieznany błąd'}`, true);
+      }
+    });
+  }
 
   // Browse Directory Buttons
   btnBrowseGameDir.addEventListener('click', async () => {
@@ -367,9 +702,34 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Copy IP Button
+  // Copy IP Button + Live Server Status (HazardSMP2115.aternos.me)
+  const SERVER_IP = 'HazardSMP2115.aternos.me';
+  const serverPingDisplay = document.getElementById('server-ping-display');
+
+  async function refreshServerStatus() {
+    if (!serverPingDisplay || !window.electronAPI || typeof window.electronAPI.getServerStatus !== 'function') return;
+    try {
+      const status = await window.electronAPI.getServerStatus(SERVER_IP);
+      if (status && status.online) {
+        const cur = typeof status.playersOnline === 'number' ? status.playersOnline : 0;
+        const max = typeof status.playersMax === 'number' ? status.playersMax : 0;
+        serverPingDisplay.textContent = max > 0 ? `Online: ${cur}/${max}` : `Online: ${cur} graczy`;
+        serverPingDisplay.style.color = '#4ade80';
+      } else {
+        serverPingDisplay.textContent = 'Offline';
+        serverPingDisplay.style.color = '#f87171';
+      }
+    } catch (e) {
+      serverPingDisplay.textContent = 'Offline';
+      serverPingDisplay.style.color = '#f87171';
+    }
+  }
+
+  refreshServerStatus();
+  setInterval(refreshServerStatus, 30000);
+
   btnCopyIp.addEventListener('click', () => {
-    navigator.clipboard.writeText('mc.ggnetwork.pl').then(() => {
+    navigator.clipboard.writeText(SERVER_IP).then(() => {
       const originalText = btnCopyIp.textContent;
       btnCopyIp.textContent = 'Skopiowano!';
       btnCopyIp.classList.add('btn-primary');
@@ -679,25 +1039,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 5. Render Game Versions based on active filters
   function renderVersions() {
-    const previousSelection = versionSelect.value || settings.selectedVersion;
+    // Prefer explicitly chosen version in this session, then lastPlayedVersion, then saved selectedVersion
+    const currentVal = (versionSelect.value && versionSelect.value !== 'loading') ? versionSelect.value : '';
+    const lastPlayed = settings.lastPlayedVersion || '';
+    const preferredSelection = currentVal || lastPlayed || settings.selectedVersion || '';
     versionSelect.innerHTML = '';
-
-    // Add modpacks to the top of version select
-    if (modpacks && modpacks.length > 0) {
-      const optGroup = document.createElement('optgroup');
-      optGroup.label = 'Moje Modpacki (GG Mods)';
-      
-      modpacks.forEach(mp => {
-        const option = document.createElement('option');
-        option.value = `modpack:${mp.id}`;
-        option.textContent = `🎮 Modpack: ${mp.name} (${mp.loader || 'Fabric'} ${mp.version || '1.20.1'})`;
-        if (previousSelection === `modpack:${mp.id}`) {
-          option.selected = true;
-        }
-        optGroup.appendChild(option);
-      });
-      versionSelect.appendChild(optGroup);
-    }
 
     const showReleases = filterReleases.checked;
     const showSnapshots = filterSnapshots.checked;
@@ -713,7 +1059,33 @@ document.addEventListener('DOMContentLoaded', () => {
       return false;
     });
 
-    if (filtered.length === 0) {
+    let matchedPreferred = false;
+
+    // Render standard Minecraft versions FIRST so modpacks never steal the default selection
+    if (filtered.length > 0) {
+      const mcGroup = document.createElement('optgroup');
+      mcGroup.label = 'Wersje Minecraft';
+      filtered.forEach((v) => {
+        const option = document.createElement('option');
+        option.value = v.id;
+
+        let prefix = 'Minecraft';
+        if (v.type === 'snapshot') prefix = 'Snapshot';
+        else if (v.type === 'old_beta') prefix = 'Beta';
+        else if (v.type === 'old_alpha') prefix = 'Alpha';
+
+        const isLast = lastPlayed && v.id === lastPlayed;
+        option.textContent = isLast ? `★ ${prefix} ${v.id} (ostatnio grana)` : `${prefix} ${v.id}`;
+
+        if (preferredSelection && v.id === preferredSelection) {
+          option.selected = true;
+          matchedPreferred = true;
+        }
+
+        mcGroup.appendChild(option);
+      });
+      versionSelect.appendChild(mcGroup);
+    } else if (!modpacks || modpacks.length === 0) {
       const option = document.createElement('option');
       option.value = '';
       option.textContent = 'Brak pasujących wersji (zaznacz filtry)';
@@ -723,26 +1095,29 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    filtered.forEach((v, index) => {
-      const option = document.createElement('option');
-      option.value = v.id;
+    // Add modpacks below standard versions
+    if (modpacks && modpacks.length > 0) {
+      const optGroup = document.createElement('optgroup');
+      optGroup.label = 'Moje Modpacki (GG Mods)';
 
-      let prefix = 'Minecraft';
-      if (v.type === 'snapshot') prefix = 'Snapshot';
-      else if (v.type === 'old_beta') prefix = 'Beta';
-      else if (v.type === 'old_alpha') prefix = 'Alpha';
+      modpacks.forEach(mp => {
+        const option = document.createElement('option');
+        option.value = `modpack:${mp.id}`;
+        const isLast = lastPlayed && lastPlayed === `modpack:${mp.id}`;
+        option.textContent = `${isLast ? '★ ' : ''}🎮 Modpack: ${mp.name} (${mp.loader || 'Fabric'} ${mp.version || '1.20.1'})${isLast ? ' (ostatnio grany)' : ''}`;
+        if (preferredSelection === `modpack:${mp.id}`) {
+          option.selected = true;
+          matchedPreferred = true;
+        }
+        optGroup.appendChild(option);
+      });
+      versionSelect.appendChild(optGroup);
+    }
 
-      option.textContent = `${prefix} ${v.id}`;
-
-      // Select previous selection if it is still available in the filtered list
-      if (previousSelection && v.id === previousSelection) {
-        option.selected = true;
-      } else if (!previousSelection && index === 0) {
-        option.selected = true;
-      }
-
-      versionSelect.appendChild(option);
-    });
+    // If preferred wasn't found, default to the newest Minecraft release (NOT a modpack)
+    if (!matchedPreferred && filtered.length > 0) {
+      versionSelect.value = filtered[0].id;
+    }
   }
 
   // Bind change listeners to version filters
@@ -752,6 +1127,31 @@ document.addEventListener('DOMContentLoaded', () => {
       saveSettings();
     });
   });
+
+  if (versionSelect) {
+    versionSelect.addEventListener('change', () => {
+      if (versionSelect.value && versionSelect.value.startsWith('modpack:')) {
+        const modpackId = versionSelect.value.substring(8);
+        const mp = modpacks.find(m => m.id === modpackId);
+        if (mp && loaderSelect) {
+          loaderSelect.value = mp.loader || 'Fabric';
+          loaderSelect.disabled = true;
+        }
+      } else {
+        if (loaderSelect) {
+          loaderSelect.disabled = false;
+          if (settings.selectedLoader) loaderSelect.value = settings.selectedLoader;
+        }
+      }
+      saveSettings();
+    });
+  }
+
+  if (loaderSelect) {
+    loaderSelect.addEventListener('change', () => {
+      saveSettings();
+    });
+  }
 
   // Fetch Minecraft Versions from Mojang API
   async function fetchVersions() {
@@ -795,8 +1195,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Auto-scroll to bottom
     consoleOutput.scrollTop = consoleOutput.scrollHeight;
     
-    // Prevent memory leaks / UI lag
-    if (consoleOutput.children.length > 1000) {
+    // Prevent memory leaks / UI lag (keep last 400 lines in DOM for low RAM usage)
+    while (consoleOutput.children.length > 400) {
       consoleOutput.removeChild(consoleOutput.firstChild);
     }
   }
@@ -850,7 +1250,7 @@ document.addEventListener('DOMContentLoaded', () => {
     indicatorDot.className = 'indicator-dot busy';
 
     let targetVersion = versionSelect.value;
-    let loaderType = 'Vanilla';
+    let loaderType = (loaderSelect && loaderSelect.value) ? loaderSelect.value : 'Vanilla';
     let activeModpack = null;
 
     if (targetVersion.startsWith('modpack:')) {
@@ -875,7 +1275,10 @@ document.addEventListener('DOMContentLoaded', () => {
       'fabric': 'Fabric',
       'forge': 'Forge',
       'neoforge': 'NeoForge',
-      'vanilla': 'Vanilla'
+      'vanilla': 'Vanilla',
+      'quilt': 'Quilt',
+      'ggloader': 'GGLoader',
+      'gg loader': 'GGLoader'
     };
     const loaderNormalized = loaderMap[loaderType.toLowerCase()];
     if (loaderNormalized) {
@@ -940,6 +1343,27 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    // Auto-install FPS optimization mods before modded launch when FPS Boost is ON
+    const fpsBoostActive = settings.fpsBoost !== undefined ? !!settings.fpsBoost : true;
+    if (fpsBoostActive && loaderType !== 'Vanilla' && window.electronAPI.installFpsMods) {
+      progressStatus.textContent = 'Instalowanie modów FPS Boost...';
+      addConsoleLog(`[FPS BOOST] Sprawdzanie i instalowanie modów wydajnościowych dla ${targetVersion} (${loaderType})...`);
+      try {
+        const fpsRes = await window.electronAPI.installFpsMods({
+          gameDirectory: settings.gameDir,
+          gameVersion: targetVersion,
+          loaderType
+        });
+        if (fpsRes && fpsRes.success) {
+          addConsoleLog(`[FPS BOOST] Aktywne mody FPS: ${fpsRes.installed.join(', ')}`);
+        } else if (fpsRes && fpsRes.error) {
+          addConsoleLog(`[FPS BOOST WARN] ${fpsRes.error}`);
+        }
+      } catch (e) {
+        addConsoleLog(`[FPS BOOST WARN] ${e.message}`);
+      }
+    }
+
     const launchOptions = {
       username: activeAccount.username,
       uuid: activeAccount.uuid,
@@ -950,17 +1374,51 @@ document.addEventListener('DOMContentLoaded', () => {
       javaPath: settings.javaPath,
       width: settings.width,
       height: settings.height,
-      isModpack: !!activeModpack
+      isModpack: !!activeModpack,
+      fpsBoost: fpsBoostActive,
+      fpsOptimizeOptions: settings.fpsOptimizeOptions !== undefined ? !!settings.fpsOptimizeOptions : true
     };
 
     const res = await window.electronAPI.launchGame(launchOptions);
     if (!res.success) {
       handleLaunchFailure(res.error || 'Nieznany błąd podczas uruchamiania.');
+    } else {
+      // Remember last played version & loader so next startup proposes it instead of GG Mods modpack
+      settings.lastPlayedVersion = activeModpack ? `modpack:${activeModpack.id}` : targetVersion;
+      settings.lastPlayedLoader = loaderType;
+      settings.selectedVersion = settings.lastPlayedVersion;
+      settings.selectedLoader = loaderType;
+      localStorage.setItem('gg_launcher_settings', JSON.stringify(settings));
+
+      // Update Discord Rich Presence
+      if (window.electronAPI.setDiscordPresence) {
+        window.electronAPI.setDiscordPresence({
+          details: activeModpack ? `Gra w ${activeModpack.name}` : `Gra w Minecraft ${targetVersion}`,
+          state: `${loaderType} • ${activeAccount.username}`,
+          resetTimer: true
+        });
+      }
+
+      document.body.classList.add('game-running');
+      startPlaytimeSession(activeModpack ? `Modpack: ${activeModpack.name}` : `Minecraft ${targetVersion} (${loaderType})`);
+      if (window.electronAPI.setGameRunningState) {
+        window.electronAPI.setGameRunningState({
+          running: true,
+          hideOnLaunch: settings.hideOnLaunch !== undefined ? !!settings.hideOnLaunch : true
+        });
+      }
     }
   });
 
   function handleLaunchFailure(errorMsg) {
     isGameLaunching = false;
+    document.body.classList.remove('game-running');
+    if (window.electronAPI.setGameRunningState) {
+      window.electronAPI.setGameRunningState({
+        running: false,
+        hideOnLaunch: settings.hideOnLaunch !== undefined ? !!settings.hideOnLaunch : true
+      });
+    }
     btnLaunch.disabled = false;
     btnLaunch.classList.remove('running');
     btnLaunch.querySelector('.btn-text').textContent = 'URUCHOM GRĘ';
@@ -971,6 +1429,13 @@ document.addEventListener('DOMContentLoaded', () => {
     indicatorDot.className = 'indicator-dot online';
 
     addConsoleLog(`[BŁĄD] Błąd podczas uruchamiania gry: ${errorMsg}`, true);
+    if (window.electronAPI.setDiscordPresence) {
+      window.electronAPI.setDiscordPresence({
+        details: 'W GG Launcher v1.0.4',
+        state: 'Przegląda launcher',
+        resetTimer: false
+      });
+    }
     alert(`Nie udało się uruchomić gry:\n${errorMsg}`);
   }
 
@@ -1008,6 +1473,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   window.electronAPI.onLaunchFinished((result) => {
     isGameLaunching = false;
+    document.body.classList.remove('game-running');
+    if (window.electronAPI.setGameRunningState) {
+      window.electronAPI.setGameRunningState({
+        running: false,
+        hideOnLaunch: settings.hideOnLaunch !== undefined ? !!settings.hideOnLaunch : true
+      });
+    }
     btnLaunch.disabled = false;
     btnLaunch.classList.remove('running');
     btnLaunch.querySelector('.btn-text').textContent = 'URUCHOM GRĘ';
@@ -1018,7 +1490,208 @@ document.addEventListener('DOMContentLoaded', () => {
     indicatorDot.className = 'indicator-dot online';
 
     addConsoleLog('[SYSTEM] Gra została zamknięta (kod wyjścia: ' + result.code + ').');
+    finishPlaytimeSession();
+
+    if (window.electronAPI.setDiscordPresence) {
+      window.electronAPI.setDiscordPresence({
+        details: 'W GG Launcher v1.0.4',
+        state: 'Gotowy do gry',
+        resetTimer: true
+      });
+    }
+
+    // Auto-diagnoza crashy (np. exit code 1)
+    if (result && typeof result.code === 'number' && result.code !== 0 && window.electronAPI.analyzeCrash) {
+      window.electronAPI.analyzeCrash({
+        gameDirectory: settings.gameDir,
+        exitCode: result.code
+      }).then(diag => {
+        if (diag && diag.success) showCrashModal(diag);
+      }).catch(() => {});
+    }
   });
+
+  // ─── Playtime Statistics Tracker ────────────────────────────────────────────
+  let activeSession = null;
+
+  function loadPlayStats() {
+    try {
+      return JSON.parse(localStorage.getItem('gg_launcher_stats') || '{}');
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function formatDuration(ms) {
+    const totalMin = Math.floor(ms / 60000);
+    const hours = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    if (hours > 0) return `${hours} godz. ${mins} min`;
+    if (mins > 0) return `${mins} min`;
+    const secs = Math.max(1, Math.floor(ms / 1000));
+    return `${secs} sek.`;
+  }
+
+  function startPlaytimeSession(instanceLabel) {
+    activeSession = { label: instanceLabel, start: Date.now() };
+  }
+
+  function finishPlaytimeSession() {
+    if (!activeSession) return;
+    const elapsed = Math.max(0, Date.now() - activeSession.start);
+    const stats = loadPlayStats();
+    const entry = stats[activeSession.label] || { ms: 0, sessions: 0, lastPlayed: 0 };
+    entry.ms += elapsed;
+    entry.sessions += 1;
+    entry.lastPlayed = Date.now();
+    stats[activeSession.label] = entry;
+    localStorage.setItem('gg_launcher_stats', JSON.stringify(stats));
+    activeSession = null;
+    renderStatsTab();
+  }
+
+  function renderStatsTab() {
+    const totalTimeEl = document.getElementById('stats-total-time');
+    const totalSessionsEl = document.getElementById('stats-total-sessions');
+    const topInstanceEl = document.getElementById('stats-top-instance');
+    const listEl = document.getElementById('stats-instances-list');
+    if (!totalTimeEl || !listEl) return;
+
+    const stats = loadPlayStats();
+    const entries = Object.entries(stats).sort((a, b) => (b[1].ms || 0) - (a[1].ms || 0));
+
+    let totalMs = 0;
+    let totalSessions = 0;
+    entries.forEach(([, v]) => { totalMs += v.ms || 0; totalSessions += v.sessions || 0; });
+
+    totalTimeEl.textContent = totalMs > 0 ? formatDuration(totalMs) : '0 min';
+    if (totalSessionsEl) totalSessionsEl.textContent = String(totalSessions);
+    if (topInstanceEl) topInstanceEl.textContent = entries.length > 0 ? entries[0][0] : 'Brak danych';
+
+    if (entries.length === 0) {
+      listEl.innerHTML = '<div style="color: var(--color-text-secondary);">Zagraj w pierwszą grę, aby zobaczyć statystyki!</div>';
+      return;
+    }
+
+    listEl.innerHTML = entries.map(([name, info]) => {
+      const dateStr = info.lastPlayed ? new Date(info.lastPlayed).toLocaleDateString('pl-PL') : '-';
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-radius:8px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.06);">
+          <div>
+            <div style="font-weight:700; color:#fff;">${name}</div>
+            <div style="font-size:11px; color:var(--color-text-secondary);">Sesji: ${info.sessions} • Ostatnio: ${dateStr}</div>
+          </div>
+          <div style="font-weight:800; color:var(--color-accent);">${formatDuration(info.ms || 0)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+  renderStatsTab();
+
+  // ─── Crash Modal Logic ──────────────────────────────────────────────────────
+  const crashModal = document.getElementById('crash-modal');
+  const crashSummaryEl = document.getElementById('crash-summary');
+  const crashReasonEl = document.getElementById('crash-reason');
+  const crashSuggestionEl = document.getElementById('crash-suggestion');
+  const crashRawReportEl = document.getElementById('crash-raw-report');
+  const btnCopyCrash = document.getElementById('btn-copy-crash-report');
+  const btnCloseCrash = document.getElementById('btn-close-crash');
+  const btnDismissCrash = document.getElementById('btn-dismiss-crash');
+
+  function showCrashModal(diag) {
+    if (!crashModal) return;
+    if (crashSummaryEl) crashSummaryEl.textContent = diag.summary || 'Wykryto crash gry';
+    if (crashReasonEl) crashReasonEl.textContent = diag.reason || '';
+    if (crashSuggestionEl) crashSuggestionEl.textContent = diag.suggestion || '';
+    if (crashRawReportEl) crashRawReportEl.value = diag.rawReport || '';
+    crashModal.classList.remove('hidden');
+  }
+
+  [btnCloseCrash, btnDismissCrash].forEach(b => {
+    if (b) b.addEventListener('click', () => crashModal && crashModal.classList.add('hidden'));
+  });
+  if (btnCopyCrash && crashRawReportEl) {
+    btnCopyCrash.addEventListener('click', () => {
+      const full = `${crashSummaryEl?.textContent || ''}\n${crashReasonEl?.textContent || ''}\nSugestia: ${crashSuggestionEl?.textContent || ''}\n\n${crashRawReportEl.value}`;
+      navigator.clipboard.writeText(full).then(() => {
+        const old = btnCopyCrash.textContent;
+        btnCopyCrash.textContent = '✓ Skopiowano!';
+        setTimeout(() => { btnCopyCrash.textContent = old; }, 2000);
+      });
+    });
+  }
+
+  // ─── Clear Cache Button ─────────────────────────────────────────────────────
+  const btnClearCache = document.getElementById('btn-clear-cache');
+  const clearCacheStatus = document.getElementById('clear-cache-status');
+  if (btnClearCache) {
+    btnClearCache.addEventListener('click', async () => {
+      if (!window.electronAPI.clearCache) return;
+      btnClearCache.disabled = true;
+      if (clearCacheStatus) clearCacheStatus.textContent = 'Czyszczenie cache...';
+      const res = await window.electronAPI.clearCache({ gameDirectory: settings.gameDir });
+      btnClearCache.disabled = false;
+      if (res && res.success) {
+        if (clearCacheStatus) clearCacheStatus.textContent = `✓ Wyczyszczono ${res.removedFiles} plików (zwolniono ${res.freedMB} MB).`;
+        addConsoleLog(`[SYSTEM] Wyczyszczono cache: ${res.removedFiles} plików (${res.freedMB} MB).`);
+      } else {
+        if (clearCacheStatus) clearCacheStatus.textContent = '❌ ' + (res?.error || 'Nie udało się wyczyścić cache.');
+      }
+    });
+  }
+
+  // ─── Updates Tab & Auto-Updater ─────────────────────────────────────────────
+  const btnOpenUpdatesTab = document.getElementById('btn-open-updates-tab');
+  const btnCheckUpdates = document.getElementById('btn-check-updates');
+  const btnInstallUpdate = document.getElementById('btn-install-update');
+  const updaterStatusText = document.getElementById('updater-status-text');
+  let pendingUpdateInfo = null;
+
+  if (btnOpenUpdatesTab) {
+    btnOpenUpdatesTab.addEventListener('click', () => {
+      const updatesNav = document.querySelector('.nav-item[data-tab="tab-updates"]');
+      if (updatesNav) updatesNav.click();
+    });
+  }
+
+  async function runUpdateCheck(silent = false) {
+    if (!window.electronAPI.checkUpdatesManual) return;
+    if (!silent && updaterStatusText) updaterStatusText.textContent = 'Sprawdzanie aktualizacji...';
+    try {
+      const res = await window.electronAPI.checkUpdatesManual();
+      if (res && res.success && res.hasUpdate) {
+        pendingUpdateInfo = res;
+        if (updaterStatusText) updaterStatusText.textContent = `Dostępna aktualizacja v${res.latestVersion} – zainstaluj i zrestartuj!`;
+        if (btnInstallUpdate) btnInstallUpdate.classList.remove('hidden');
+        const miniText = document.getElementById('mini-changelog-text');
+        if (miniText) miniText.textContent = `Dostępna nowa wersja v${res.latestVersion}! Kliknij „Zmiany”.`;
+      } else if (!silent && updaterStatusText) {
+        updaterStatusText.textContent = `✓ Masz najnowszą wersję (v${res?.currentVersion || '1.0.4'}).`;
+      }
+    } catch (e) {
+      if (!silent && updaterStatusText) updaterStatusText.textContent = '❌ Nie udało się sprawdzić aktualizacji.';
+    }
+  }
+
+  if (btnCheckUpdates) btnCheckUpdates.addEventListener('click', () => runUpdateCheck(false));
+  if (btnInstallUpdate) {
+    btnInstallUpdate.addEventListener('click', async () => {
+      if (!pendingUpdateInfo || !window.electronAPI.installUpdateNow) return;
+      btnInstallUpdate.disabled = true;
+      btnInstallUpdate.textContent = 'Pobieranie...';
+      await window.electronAPI.installUpdateNow({
+        downloadUrl: pendingUpdateInfo.downloadUrl,
+        version: pendingUpdateInfo.latestVersion
+      });
+    });
+  }
+  if (window.electronAPI.onUpdateProgress) {
+    window.electronAPI.onUpdateProgress((pct) => {
+      if (btnInstallUpdate) btnInstallUpdate.textContent = `Pobieranie ${pct}%...`;
+    });
+  }
+  // Quiet background check on startup
+  setTimeout(() => runUpdateCheck(true), 4000);
 
   // --- GG MODS SECTION ---
 
@@ -1026,6 +1699,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const newModpackVersionSelect = document.getElementById('new-modpack-version');
   const newModpackLoaderSelect = document.getElementById('new-modpack-loader');
   const btnCreateModpack = document.getElementById('btn-create-modpack');
+  const btnImportModpack = document.getElementById('btn-import-modpack');
+  const btnExportModpack = document.getElementById('btn-export-modpack');
   const modpacksListElement = document.getElementById('modpacks-list');
   const activeModpackTitle = document.getElementById('active-modpack-title');
   const activeModpackModsListElement = document.getElementById('active-modpack-mods-list');
@@ -1406,6 +2081,53 @@ document.addEventListener('DOMContentLoaded', () => {
   modSearchInput.addEventListener('input', (e) => {
     renderModBrowser(e.target.value);
   });
+
+  if (btnExportModpack) {
+    btnExportModpack.addEventListener('click', async () => {
+      const mp = modpacks.find(item => item.id === selectedModpackId);
+      if (!mp) {
+        alert('Wybierz modpack do eksportu!');
+        return;
+      }
+      btnExportModpack.disabled = true;
+      const res = await window.electronAPI.exportModpack({
+        modpack: mp,
+        gameDirectory: settings.gameDir
+      });
+      btnExportModpack.disabled = false;
+      if (res && res.canceled) return;
+      if (res && res.success) {
+        addConsoleLog(`[MODPACK] Wyeksportowano "${mp.name}" (${res.format}) do: ${res.filePath} (modów: ${res.modCount}, lokalnych JAR: ${res.bundledJars})`);
+        alert(`Paczka "${mp.name}" została wyeksportowana!\n\nPlik: ${res.filePath}\nFormat: .${res.format}\nLiczba modów: ${res.modCount}`);
+      } else {
+        alert(`Nie udało się wyeksportować paczki:\n${res?.error || 'Nieznany błąd'}`);
+      }
+    });
+  }
+
+  if (btnImportModpack) {
+    btnImportModpack.addEventListener('click', async () => {
+      btnImportModpack.disabled = true;
+      const res = await window.electronAPI.importModpack({
+        gameDirectory: settings.gameDir
+      });
+      btnImportModpack.disabled = false;
+      if (res && res.canceled) return;
+      if (res && res.success && res.modpack) {
+        modpacks.push(res.modpack);
+        saveModpacks();
+        selectedModpackId = res.modpack.id;
+        renderModpacksList();
+        renderActiveModpackDetails();
+        renderModBrowser();
+        renderVersions();
+        addConsoleLog(`[MODPACK] Zaimportowano "${res.modpack.name}" (${res.modpack.loader} ${res.modpack.version}) — modów: ${res.modpack.mods.length}, rozpakowanych JAR: ${res.extractedJars}`);
+        alert(`Zaimportowano modpack "${res.modpack.name}"!\n\nSilnik: ${res.modpack.loader} ${res.modpack.version}\nLiczba modów: ${res.modpack.mods.length}`);
+      } else {
+        alert(`Nie udało się zaimportować paczki:\n${res?.error || 'Nieznany błąd'}`);
+      }
+    });
+  }
 
   // Load and initial render for modpacks
   loadModpacks();
@@ -2119,72 +2841,6 @@ Przykład dla 'ruby_sword' i 'ruby_ore':
         }
       });
     }
-    // SkinsRestorer generator logic
-    const btnSkinsGenerateUrl = document.getElementById('btn-skins-generate-url');
-    const skinsRestorerResult  = document.getElementById('skins-restorer-result');
-    const skinsRestorerCmdInput = document.getElementById('skins-restorer-cmd-input');
-    const btnSkinsCopyCmd      = document.getElementById('btn-skins-copy-cmd');
-
-    if (btnSkinsGenerateUrl && skinsRestorerResult && skinsRestorerCmdInput && btnSkinsCopyCmd) {
-      btnSkinsGenerateUrl.addEventListener('click', async () => {
-        // Find which account we are working with
-        const sel = document.getElementById('skins-account-select');
-        const selUuid = sel ? sel.value : settings.activeAccountUuid;
-        const targetAcc = accounts.find(a => a.uuid === selUuid)
-                       || accounts.find(a => a.uuid === settings.activeAccountUuid)
-                       || accounts[0];
-
-        if (!targetAcc) {
-          alert('Brak kont. Najpierw dodaj konto w sekcji Dashboard.');
-          return;
-        }
-
-        // Get the skin base64 data. If we just uploaded a new one (skinsSelectedBase64 is set), use it.
-        // Otherwise, look at targetAcc.skinBase64.
-        const currentSkinBase64 = skinsSelectedBase64 || targetAcc.skinBase64;
-
-        if (!currentSkinBase64) {
-          alert('To konto nie ma wgranego własnego skina. Najpierw wybierz plik skina i kliknij "ZAPISZ NOWĄ SKÓRKĘ"!');
-          return;
-        }
-
-        btnSkinsGenerateUrl.disabled = true;
-        btnSkinsGenerateUrl.textContent = 'PRZESYŁANIE SKINA...';
-
-        try {
-          const res = await window.electronAPI.uploadSkinOnline(currentSkinBase64);
-          if (res.success && res.url) {
-            skinsRestorerCmdInput.value = `/skin url ${res.url}`;
-            skinsRestorerResult.classList.remove('hidden');
-            addConsoleLog(`[SYSTEM] Wygenerowano link do skina dla SkinsRestorer: ${res.url}`);
-          } else {
-            throw new Error(res.error || 'Nieznany błąd podczas przesyłania');
-          }
-        } catch (err) {
-          alert(`Błąd generowania linku: ${err.message}\nUpewnij się, że masz połączenie z internetem.`);
-        } finally {
-          btnSkinsGenerateUrl.disabled = false;
-          btnSkinsGenerateUrl.textContent = 'WYGENERUJ KOMENDĘ DLA SERWERA (/skin url)';
-        }
-      });
-
-      btnSkinsCopyCmd.addEventListener('click', () => {
-        skinsRestorerCmdInput.select();
-        skinsRestorerCmdInput.setSelectionRange(0, 99999);
-        navigator.clipboard.writeText(skinsRestorerCmdInput.value);
-        
-        const oldText = btnSkinsCopyCmd.textContent;
-        btnSkinsCopyCmd.textContent = 'SKOPIOWANO!';
-        btnSkinsCopyCmd.style.background = '#00ff66';
-        btnSkinsCopyCmd.style.color = '#000';
-        
-        setTimeout(() => {
-          btnSkinsCopyCmd.textContent = oldText;
-          btnSkinsCopyCmd.style.background = '';
-          btnSkinsCopyCmd.style.color = '';
-        }, 2000);
-      });
-    }
   }
 
   // Developer Auto-Update Panel handler
@@ -2196,6 +2852,62 @@ Przykład dla 'ruby_sword' i 'ruby_ore':
 
         const btnReleaseUpdate = document.getElementById('btn-release-update');
         const devReleaseLog    = document.getElementById('dev-release-log');
+        const devTokenInput    = document.getElementById('dev-token-input');
+        const btnSaveDevToken  = document.getElementById('btn-save-dev-token');
+        const btnTestDevToken  = document.getElementById('btn-test-dev-token');
+        const devTokenStatus   = document.getElementById('dev-token-status');
+
+        const checkToken = async (tokenVal) => {
+          if (!devTokenStatus) return;
+          devTokenStatus.innerHTML = '<span style="color: #ffaa00;">&#128260; Sprawdzanie tokenu w GitHub API...</span>';
+          const res = await window.electronAPI.testGitHubToken(tokenVal);
+          if (res.success) {
+            devTokenStatus.innerHTML = `<span style="color: #4cd137;">✓ Połączono z GitHubem jako <b>@${res.user}</b> (${res.name}) &bull; Uprawnienia: ${res.scopes}</span>`;
+          } else {
+            devTokenStatus.innerHTML = `<span style="color: #ff4d4d;">❌ ${res.error}</span>`;
+          }
+        };
+
+        if (window.electronAPI.getDevConfig) {
+          window.electronAPI.getDevConfig().then(cfg => {
+            if (cfg && cfg.hasToken) {
+              if (devTokenInput) {
+                devTokenInput.placeholder = `Zapisany token (${cfg.tokenPreview})`;
+              }
+              checkToken();
+            } else {
+              if (devTokenStatus) {
+                devTokenStatus.innerHTML = '<span style="color: #ffaa00;">⚠️ Brak zapisanego tokenu. Wklej token z uprawnieniem "repo" i kliknij Zapisz.</span>';
+              }
+            }
+          });
+        }
+
+        if (btnSaveDevToken && devTokenInput) {
+          btnSaveDevToken.addEventListener('click', async () => {
+            const tokenVal = devTokenInput.value.trim();
+            if (!tokenVal) {
+              alert('Proszę wkleić token przed zapisaniem.');
+              return;
+            }
+            btnSaveDevToken.disabled = true;
+            const res = await window.electronAPI.saveDevToken(tokenVal);
+            btnSaveDevToken.disabled = false;
+            if (res.success) {
+              alert('Token GitHub został pomyślnie zapisany w update_config.json!');
+              devTokenInput.value = '';
+              checkToken(tokenVal);
+            } else {
+              alert('Błąd zapisu tokenu: ' + res.error);
+            }
+          });
+        }
+
+        if (btnTestDevToken && devTokenInput) {
+          btnTestDevToken.addEventListener('click', () => {
+            checkToken(devTokenInput.value.trim());
+          });
+        }
 
         if (btnReleaseUpdate && devReleaseLog) {
           // Listen to compiler/uploader status reports
@@ -2207,7 +2919,7 @@ Przykład dla 'ruby_sword' i 'ruby_ore':
           });
 
           btnReleaseUpdate.addEventListener('click', async () => {
-            const confirmRelease = confirm("Czy na pewno chcesz zbudować nową wersję i opublikować przymusową aktualizację dla wszystkich?");
+            const confirmRelease = confirm("Czy na pewno chcesz zbudować nową wersję (Windows 11 + Linux) i opublikować przymusową aktualizację na GitHubie dla wszystkich graczy?");
             if (!confirmRelease) return;
 
             btnReleaseUpdate.disabled = true;
