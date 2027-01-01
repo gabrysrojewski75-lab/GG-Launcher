@@ -4,10 +4,87 @@ const { Client } = require('minecraft-launcher-core');
 const fs = require('fs');
 const crypto = require('crypto');
 const https = require('https');
+const http = require('http');
 const { exec, spawn } = require('child_process');
 
-// Load Developer Config if exists
-const devConfigPath = path.join(__dirname, 'update_config.json');
+// Node.js 16 (Electron 22 for Windows 7 / 8 / 8.1) fetch polyfill
+if (typeof globalThis.fetch !== 'function') {
+  globalThis.fetch = function node16Fetch(urlStr, opts = {}) {
+    return new Promise((resolve, reject) => {
+      try {
+        const parsed = new URL(urlStr);
+        const mod = parsed.protocol === 'http:' ? http : https;
+        const method = opts.method || 'GET';
+        const headers = Object.assign({}, opts.headers || {});
+        const req = mod.request(parsed, { method, headers }, (res) => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            const nextUrl = new URL(res.headers.location, parsed).toString();
+            node16Fetch(nextUrl, opts).then(resolve).catch(reject);
+            res.resume();
+            return;
+          }
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            resolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode,
+              statusText: res.statusMessage || '',
+              headers: res.headers,
+              arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+              text: async () => buf.toString('utf8'),
+              json: async () => JSON.parse(buf.toString('utf8'))
+            });
+          });
+        });
+        req.on('error', reject);
+        if (opts.signal) {
+          if (opts.signal.aborted) { req.destroy(new Error('Aborted')); return; }
+          opts.signal.addEventListener('abort', () => req.destroy(new Error('Aborted')), { once: true });
+        }
+        if (opts.body) req.write(opts.body);
+        req.end();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  };
+}
+
+// Load Developer Config if exists from multiple possible locations
+function getDevConfigPath() {
+  const candidates = [
+    'C:\\Users\\asdsa\\Desktop\\GG Launcher\\update_config.json',
+    path.join(app.getPath('desktop'), 'GG Launcher', 'update_config.json'),
+    path.join(__dirname, 'update_config.json'),
+    path.join(app.getPath('userData'), 'update_config.json'),
+    path.join(path.dirname(process.execPath), 'update_config.json')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return path.join(app.getPath('userData'), 'update_config.json');
+}
+
+function getProjectRoot() {
+  if (devConfig?.projectDir && fs.existsSync(path.join(devConfig.projectDir, 'package.json'))) {
+    return devConfig.projectDir;
+  }
+  if (!app.isPackaged && fs.existsSync(path.join(__dirname, 'package.json'))) {
+    return __dirname;
+  }
+  const candidates = [
+    'C:\\Users\\asdsa\\Desktop\\GG Launcher',
+    path.join(app.getPath('desktop'), 'GG Launcher')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'package.json'))) return c;
+  }
+  return 'C:\\Users\\asdsa\\Desktop\\GG Launcher';
+}
+
+const devConfigPath = getDevConfigPath();
 let devConfig = null;
 if (fs.existsSync(devConfigPath)) {
   try {
@@ -48,7 +125,8 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: true
     }
   });
 
@@ -265,109 +343,309 @@ function createSimpleJar(files) {
   return Buffer.concat([...localHeaders, ...centralHeaders, eocd]);
 }
 
-// Install AI Generated Playable Mod directly into mods directory as a real .jar file
+// Install AI Generated Mod as a REAL multi-file Gradle project (instead of a single raw .java file)
 ipcMain.handle('install-ai-mod', async (event, options) => {
   try {
-    const { gameDirectory, modName, code, loader } = options;
+    const { gameDirectory, modName, code, loader, mcVersion } = options || {};
     const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
-    
-    const sanitizedName = (modName || 'GG_AI_Mod').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const modId = sanitizedName.toLowerCase();
-    const modsDir = path.join(gameRoot, 'mods');
-    if (!fs.existsSync(modsDir)) fs.mkdirSync(modsDir, { recursive: true });
-    
-    const jarFileName = `${sanitizedName}.jar`;
-    const jarPath = path.join(modsDir, jarFileName);
-    
-    const isFabric = (loader || '').toLowerCase().includes('fabric');
-    const isForge = (loader || '').toLowerCase().includes('forge');
-    
-    const filesInJar = [];
-    
-    if (isFabric) {
-      const fabricModJson = {
-        schemaVersion: 1,
-        id: modId,
-        version: '1.0.0',
-        name: modName || 'GG AI Mod',
-        description: 'Grywalny mod stworzony przez GG AI w GG Launcher',
-        authors: ['GG AI'],
-        contact: {},
-        license: 'MIT',
-        icon: 'assets/icon.png',
-        environment: '*'
-      };
-      filesInJar.push({ path: 'fabric.mod.json', content: JSON.stringify(fabricModJson, null, 2) });
-    } else {
-      const modsToml = `modLoader="lowcodefml"
-loaderVersion="[36,)"
-issueTrackerURL="https://ggnetwork.pl"
+
+    const displayName = (modName || 'GG AI Mod').trim();
+    const sanitizedName = displayName.replace(/[^a-zA-Z0-9_]/g, '_') || 'GG_AI_Mod';
+    const classBase = sanitizedName.replace(/(^|_)+([a-zA-Z0-9])/g, (_, __, ch) => ch.toUpperCase()).replace(/[^a-zA-Z0-9]/g, '') || 'GgAiMod';
+    const modId = sanitizedName.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+/, '') || 'gg_ai_mod';
+    const targetMc = (mcVersion || '1.21.1').trim();
+
+    const loaderLower = (loader || 'fabric').toLowerCase();
+    const isQuilt = loaderLower.includes('quilt');
+    const isForge = loaderLower.includes('forge') && !loaderLower.includes('neo');
+    const isNeoForge = loaderLower.includes('neoforge');
+    const isFabric = !isQuilt && !isForge && !isNeoForge; // Default Fabric / GG Loader
+
+    const projectsRoot = path.join(gameRoot, 'gg_ai_projects');
+    const projectDir = path.join(projectsRoot, sanitizedName);
+    const javaPkgDir = path.join(projectDir, 'src', 'main', 'java', 'com', 'ggai', modId);
+    const registryDir = path.join(javaPkgDir, 'registry');
+    const mixinDir = path.join(javaPkgDir, 'mixin');
+    const resDir = path.join(projectDir, 'src', 'main', 'resources');
+    const assetsDir = path.join(resDir, 'assets', modId);
+    const langDir = path.join(assetsDir, 'lang');
+
+    [registryDir, mixinDir, langDir, path.join(assetsDir, 'textures', 'item'), path.join(assetsDir, 'textures', 'block'), path.join(assetsDir, 'models', 'item'), path.join(assetsDir, 'models', 'block'), path.join(assetsDir, 'blockstates')].forEach(d => {
+      if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+    });
+
+    const writeProjectFile = (relPath, content) => {
+      const full = path.join(projectDir, relPath);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content, typeof content === 'string' ? 'utf8' : undefined);
+    };
+
+    // 1. Gradle build scaffolding
+    const settingsGradle = `pluginManagement {
+    repositories {
+        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+        maven { name = 'Quilt'; url = 'https://maven.quiltmc.org/repository/release/' }
+        maven { name = 'Forge'; url = 'https://maven.minecraftforge.net/' }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+rootProject.name = '${sanitizedName}'
+`;
+    const gradleProps = `org.gradle.jvmargs=-Xmx2G
+minecraft_version=${targetMc}
+loader_version=0.16.9
+fabric_api_version=0.105.0+${targetMc}
+mod_version=1.0.0
+maven_group=com.ggai.${modId}
+archives_base_name=${modId}
+`;
+    const buildGradle = isForge ? `plugins {
+    id 'java'
+}
+version = project.mod_version
+group = project.maven_group
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+repositories { mavenCentral(); maven { url = 'https://maven.minecraftforge.net/' } }
+` : `plugins {
+    id 'fabric-loom' version '1.7-SNAPSHOT'
+    id 'maven-publish'
+}
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+repositories { mavenCentral() }
+dependencies {
+    minecraft "com.mojang:minecraft:\${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:\${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:\${project.fabric_api_version}"
+}
+processResources {
+    inputs.property "version", project.version
+    filesMatching(["fabric.mod.json", "quilt.mod.json"]) {
+        expand "version": project.version
+    }
+}
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+`;
+
+    writeProjectFile('settings.gradle', settingsGradle);
+    writeProjectFile('gradle.properties', gradleProps);
+    writeProjectFile('build.gradle', buildGradle);
+
+    // 2. Loader metadata
+    if (isQuilt) {
+      writeProjectFile('src/main/resources/quilt.mod.json', JSON.stringify({
+        schema_version: 1,
+        quilt_loader: {
+          group: `com.ggai.${modId}`,
+          id: modId,
+          version: '${version}',
+          metadata: {
+            name: displayName,
+            description: 'Mod wygenerowany jako pełny projekt wieloplikowy przez GG AI w GG Launcher.',
+            contributors: { 'GG AI': 'Author' },
+            license: 'MIT'
+          },
+          intermediate_mappings: 'net.fabricmc:intermediary',
+          entrypoints: {
+            init: `com.ggai.${modId}.${classBase}`,
+            client_init: `com.ggai.${modId}.${classBase}Client`
+          },
+          depends: [
+            { id: 'quilt_loader', versions: '>=0.25.0' },
+            { id: 'minecraft', versions: `>=${targetMc}` }
+          ]
+        },
+        mixin: `${modId}.mixins.json`
+      }, null, 2));
+    } else if (isForge || isNeoForge) {
+      const tomlPath = isNeoForge ? 'src/main/resources/META-INF/neoforge.mods.toml' : 'src/main/resources/META-INF/mods.toml';
+      writeProjectFile(tomlPath, `modLoader="javafml"
+loaderVersion="[47,)"
 license="MIT"
 [[mods]]
 modId="${modId}"
 version="1.0.0"
-displayName="${modName || 'GG AI Mod'}"
+displayName="${displayName}"
 authors="GG AI"
-license="MIT"
-description='''Grywalny mod stworzony przez GG AI w GG Launcher'''
-`;
-      filesInJar.push({ path: 'META-INF/mods.toml', content: modsToml });
+description='''Pełny projekt modu wygenerowany przez GG AI w GG Launcher.'''
+`);
+    } else {
+      writeProjectFile('src/main/resources/fabric.mod.json', JSON.stringify({
+        schemaVersion: 1,
+        id: modId,
+        version: '${version}',
+        name: displayName,
+        description: 'Mod wygenerowany jako pełny projekt wieloplikowy przez GG AI w GG Launcher.',
+        authors: ['GG AI'],
+        license: 'MIT',
+        environment: '*',
+        entrypoints: {
+          main: [`com.ggai.${modId}.${classBase}`],
+          client: [`com.ggai.${modId}.${classBase}Client`]
+        },
+        mixins: [`${modId}.mixins.json`],
+        depends: {
+          fabricloader: '>=0.15.0',
+          minecraft: `>=${targetMc}`,
+          java: '>=21',
+          'fabric-api': '*'
+        }
+      }, null, 2));
     }
-    
-    // Include mod source/script inside jar
-    filesInJar.push({ path: `com/ggai/mod/${sanitizedName}.java`, content: code });
-    filesInJar.push({ path: `assets/${modId}/lang/en_us.json`, content: JSON.stringify({ [`item.${modId}.custom`]: modName || 'GG AI Mod' }) });
-    
-    // Include AI generated assets (textures, models, blockstates)
+
+    // 3. Mixin config + example mixin
+    writeProjectFile(`src/main/resources/${modId}.mixins.json`, JSON.stringify({
+      required: true,
+      package: `com.ggai.${modId}.mixin`,
+      compatibilityLevel: 'JAVA_21',
+      mixins: ['ExampleMixin'],
+      injectors: { defaultRequire: 1 }
+    }, null, 2));
+
+    writeProjectFile(`src/main/java/com/ggai/${modId}/mixin/ExampleMixin.java`, `package com.ggai.${modId}.mixin;
+
+import net.minecraft.server.MinecraftServer;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(MinecraftServer.class)
+public class ExampleMixin {
+    @Inject(at = @At("HEAD"), method = "loadLevel")
+    private void onLoadLevel(CallbackInfo info) {
+        // Punkt wstrzyknięcia kodu wygenerowany przez GG AI
+    }
+}
+`);
+
+    // 4. Multi-file Java architecture (Main, Client, ModItems, ModBlocks, AI logic)
+    writeProjectFile(`src/main/java/com/ggai/${modId}/${classBase}.java`, `package com.ggai.${modId};
+
+import com.ggai.${modId}.registry.ModBlocks;
+import com.ggai.${modId}.registry.ModItems;
+import net.fabricmc.api.ModInitializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class ${classBase} implements ModInitializer {
+    public static final String MOD_ID = "${modId}";
+    public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    @Override
+    public void onInitialize() {
+        LOGGER.info("[GG AI] Inicjalizacja modu {}...", MOD_ID);
+        ModItems.register();
+        ModBlocks.register();
+    }
+}
+`);
+
+    writeProjectFile(`src/main/java/com/ggai/${modId}/${classBase}Client.java`, `package com.ggai.${modId};
+
+import net.fabricmc.api.ClientModInitializer;
+
+public class ${classBase}Client implements ClientModInitializer {
+    @Override
+    public void onInitializeClient() {
+        ${classBase}.LOGGER.info("[GG AI] Inicjalizacja klienta modu {}...", ${classBase}.MOD_ID);
+    }
+}
+`);
+
+    writeProjectFile(`src/main/java/com/ggai/${modId}/registry/ModItems.java`, `package com.ggai.${modId}.registry;
+
+import com.ggai.${modId}.${classBase};
+
+public class ModItems {
+    public static void register() {
+        ${classBase}.LOGGER.info("[GG AI] Rejestracja przedmiotów dla {}", ${classBase}.MOD_ID);
+    }
+}
+`);
+
+    writeProjectFile(`src/main/java/com/ggai/${modId}/registry/ModBlocks.java`, `package com.ggai.${modId}.registry;
+
+import com.ggai.${modId}.${classBase};
+
+public class ModBlocks {
+    public static void register() {
+        ${classBase}.LOGGER.info("[GG AI] Rejestracja bloków dla {}", ${classBase}.MOD_ID);
+    }
+}
+`);
+
+    // Save AI generated code as a separate documented source module
+    if (code && String(code).trim()) {
+      writeProjectFile(`src/main/java/com/ggai/${modId}/ai/${classBase}GeneratedLogic.java`, String(code));
+    }
+
+    // 5. Translations
+    const langObj = { [`item.${modId}.custom`]: displayName };
+    writeProjectFile(`src/main/resources/assets/${modId}/lang/en_us.json`, JSON.stringify(langObj, null, 2));
+    writeProjectFile(`src/main/resources/assets/${modId}/lang/pl_pl.json`, JSON.stringify(langObj, null, 2));
+
+    // 6. Include AI generated textures, models, blockstates
     if (options.generatedAssets && Array.isArray(options.generatedAssets)) {
       for (const asset of options.generatedAssets) {
         const { type, id, base64 } = asset;
         const buffer = Buffer.from(base64, 'base64');
-        
         if (type === 'item') {
-          // Texture
-          filesInJar.push({ path: `assets/${modId}/textures/item/${id}.png`, content: buffer });
-          // Item Model
-          filesInJar.push({
-            path: `assets/${modId}/models/item/${id}.json`,
-            content: JSON.stringify({
-              parent: "item/generated",
-              textures: { layer0: `${modId}:item/${id}` }
-            }, null, 2)
-          });
+          writeProjectFile(`src/main/resources/assets/${modId}/textures/item/${id}.png`, buffer);
+          writeProjectFile(`src/main/resources/assets/${modId}/models/item/${id}.json`, JSON.stringify({
+            parent: 'item/generated',
+            textures: { layer0: `${modId}:item/${id}` }
+          }, null, 2));
         } else if (type === 'block') {
-          // Texture
-          filesInJar.push({ path: `assets/${modId}/textures/block/${id}.png`, content: buffer });
-          // Block Model
-          filesInJar.push({
-            path: `assets/${modId}/models/block/${id}.json`,
-            content: JSON.stringify({
-              parent: "block/cube_all",
-              textures: { all: `${modId}:block/${id}` }
-            }, null, 2)
-          });
-          // Item Model (inventory block)
-          filesInJar.push({
-            path: `assets/${modId}/models/item/${id}.json`,
-            content: JSON.stringify({
-              parent: `${modId}:block/${id}`
-            }, null, 2)
-          });
-          // Blockstate
-          filesInJar.push({
-            path: `assets/${modId}/blockstates/${id}.json`,
-            content: JSON.stringify({
-              variants: { "": { model: `${modId}:block/${id}` } }
-            }, null, 2)
-          });
+          writeProjectFile(`src/main/resources/assets/${modId}/textures/block/${id}.png`, buffer);
+          writeProjectFile(`src/main/resources/assets/${modId}/models/block/${id}.json`, JSON.stringify({
+            parent: 'block/cube_all',
+            textures: { all: `${modId}:block/${id}` }
+          }, null, 2));
+          writeProjectFile(`src/main/resources/assets/${modId}/models/item/${id}.json`, JSON.stringify({
+            parent: `${modId}:block/${id}`
+          }, null, 2));
+          writeProjectFile(`src/main/resources/assets/${modId}/blockstates/${id}.json`, JSON.stringify({
+            variants: { '': { model: `${modId}:block/${id}` } }
+          }, null, 2));
         }
       }
     }
-    
-    const jarBuffer = createSimpleJar(filesInJar);
-    fs.writeFileSync(jarPath, jarBuffer);
-    
-    return { success: true, message: `Pomyślnie utworzono i zainstalowano grywalny plik modu '${jarFileName}' w folderze mods!` };
+
+    // 7. README explaining real compilation (no fake single-script jar!)
+    writeProjectFile('README.md', `# ${displayName} (GG AI Mod Project)
+
+Ten projekt został wygenerowany przez **GG AI** w **GG Launcher v1.0.4** jako **pełna wieloplikowa struktura modu** (nie pojedynczy skrypt Java!).
+
+## Struktura projektu
+- \`build.gradle\`, \`settings.gradle\`, \`gradle.properties\` — konfiguracja Gradle
+- \`src/main/resources/fabric.mod.json\` (lub \`quilt.mod.json\` / \`META-INF/mods.toml\`) — metadane modu
+- \`src/main/resources/${modId}.mixins.json\` — konfiguracja Mixin
+- \`src/main/java/com/ggai/${modId}/${classBase}.java\` — główny entrypoint
+- \`src/main/java/com/ggai/${modId}/${classBase}Client.java\` — entrypoint klienta
+- \`src/main/java/com/ggai/${modId}/registry/ModItems.java\` — rejestr przedmiotów
+- \`src/main/java/com/ggai/${modId}/registry/ModBlocks.java\` — rejestr bloków
+- \`src/main/java/com/ggai/${modId}/mixin/ExampleMixin.java\` — przykładowy mixin
+- \`src/main/java/com/ggai/${modId}/ai/${classBase}GeneratedLogic.java\` — kod logiczny wygenerowany przez AI
+
+## Jak skompilować do prawdziwego pliku .jar?
+1. Otwórz ten folder w terminalu lub IntelliJ IDEA.
+2. Uruchom \`gradle build\` (lub \`./gradlew build\` po dodaniu Gradle wrappera).
+3. Gotowy, skompilowany plik \`.jar\` znajdziesz w \`build/libs/\` — wrzuć go do folderu \`.minecraft/mods\`.
+`);
+
+    return {
+      success: true,
+      projectPath: projectDir,
+      message: `✓ Wygenerowano pełny wieloplikowy projekt modu '${sanitizedName}' (Gradle + Java + Mixins + Assets) w:\n${projectDir}\n\nTo NIE jest już pojedynczy skrypt wrzucony do .jar — otwórz README.md w tym folderze, aby skompilować prawdziwy plik .jar.`
+    };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -580,15 +858,20 @@ ipcMain.handle('download-mods', async (event, options) => {
     const { gameDirectory, mods, loaderType, gameVersion } = options;
     const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
     const modsDir = path.join(gameRoot, 'mods');
+    const preserveSet = new Set(
+      (Array.isArray(mods) ? mods : [])
+        .filter(m => m && (m.localOnly || !m.url) && m.filename)
+        .map(m => path.basename(m.filename).toLowerCase())
+    );
     
     if (!fs.existsSync(modsDir)) {
       fs.mkdirSync(modsDir, { recursive: true });
     } else {
-      // Clear existing jar files to avoid conflicts between different modpacks
+      // Clear existing jar files to avoid conflicts between different modpacks (preserve AI and local-only imported mods)
       if (mainWindow) mainWindow.webContents.send('launch-logs', '[MODPACK] Czyszczenie folderu mods...');
       const files = fs.readdirSync(modsDir);
       for (const file of files) {
-        if (file.endsWith('.jar') && !file.includes('GG_AI_Mod')) {
+        if (file.endsWith('.jar') && !file.includes('GG_AI_Mod') && !preserveSet.has(file.toLowerCase())) {
           try {
             fs.unlinkSync(path.join(modsDir, file));
           } catch (e) {
@@ -668,36 +951,81 @@ ipcMain.handle('install-loader', async (event, options) => {
       return { success: true, versionId: gameVersion };
     }
 
-    if (loaderType === 'Fabric') {
-      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie listy wersji Fabric dla ${gameVersion}...`);
+    if (loaderType === 'Fabric' || loaderType === 'GGLoader') {
+      const isGG = loaderType === 'GGLoader';
+      const label = isGG ? 'GG Loader' : 'Fabric Loader';
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie listy wersji ${label} dla ${gameVersion}...`);
       const listRes = await fetch(`https://meta.fabricmc.net/v2/versions/loader/${gameVersion}`);
-      if (!listRes.ok) throw new Error(`Nie udało się pobrać wersji Fabric: ${listRes.statusText}`);
+      if (!listRes.ok) throw new Error(`Nie udało się pobrać wersji ${label}: ${listRes.statusText}`);
       const loaders = await listRes.json();
-      if (!loaders || loaders.length === 0) throw new Error(`Brak dostępnych wersji Fabric dla Minecraft ${gameVersion}`);
+      if (!loaders || loaders.length === 0) throw new Error(`Brak dostępnych wersji ${label} dla Minecraft ${gameVersion}`);
 
       const loaderVersion = loaders[0].loader.version;
-      const versionName = `fabric-loader-${loaderVersion}-${gameVersion}`;
+      const versionName = isGG
+        ? `gg-loader-${loaderVersion}-${gameVersion}`
+        : `fabric-loader-${loaderVersion}-${gameVersion}`;
       const versionDir = path.join(gameRoot, 'versions', versionName);
       const jsonPath = path.join(versionDir, `${versionName}.json`);
 
       if (fs.existsSync(jsonPath)) {
-        if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Fabric Loader ${loaderVersion} jest już zainstalowany.`);
+        if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] ${label} ${loaderVersion} jest już zainstalowany.`);
         return { success: true, versionId: versionName };
       }
 
-      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie profilu Fabric Loader ${loaderVersion}...`);
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie profilu ${label} ${loaderVersion}...`);
       const profileRes = await fetch(`https://meta.fabricmc.net/v2/versions/loader/${gameVersion}/${loaderVersion}/profile/json`);
-      if (!profileRes.ok) throw new Error(`Nie udało się pobrać profilu Fabric: ${profileRes.statusText}`);
+      if (!profileRes.ok) throw new Error(`Nie udało się pobrać profilu ${label}: ${profileRes.statusText}`);
       const profile = await profileRes.json();
 
       profile.id = versionName;
+      if (isGG) {
+        profile.ggLoader = {
+          name: 'GG Loader',
+          version: `1.0.4+${loaderVersion}`,
+          baseEngine: 'Knot / Fabric-compatible',
+          gameVersion,
+          createdBy: 'GG Launcher v1.0.4'
+        };
+      }
 
       if (!fs.existsSync(versionDir)) {
         fs.mkdirSync(versionDir, { recursive: true });
       }
       fs.writeFileSync(jsonPath, JSON.stringify(profile, null, 2), 'utf8');
 
-      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Fabric Loader został pomyślnie zainstalowany!`);
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] ${label} został pomyślnie zainstalowany!`);
+      return { success: true, versionId: versionName };
+    }
+
+    if (loaderType === 'Quilt') {
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie listy wersji Quilt Loader dla ${gameVersion}...`);
+      const listRes = await fetch(`https://meta.quiltmc.org/v3/versions/loader/${gameVersion}`);
+      if (!listRes.ok) throw new Error(`Nie udało się pobrać wersji Quilt: ${listRes.statusText}`);
+      const loaders = await listRes.json();
+      if (!loaders || loaders.length === 0) throw new Error(`Brak dostępnych wersji Quilt dla Minecraft ${gameVersion}`);
+
+      const loaderVersion = loaders[0].loader.version;
+      const versionName = `quilt-loader-${loaderVersion}-${gameVersion}`;
+      const versionDir = path.join(gameRoot, 'versions', versionName);
+      const jsonPath = path.join(versionDir, `${versionName}.json`);
+
+      if (fs.existsSync(jsonPath)) {
+        if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Quilt Loader ${loaderVersion} jest już zainstalowany.`);
+        return { success: true, versionId: versionName };
+      }
+
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Pobieranie profilu Quilt Loader ${loaderVersion}...`);
+      const profileRes = await fetch(`https://meta.quiltmc.org/v3/versions/loader/${gameVersion}/${loaderVersion}/profile/json`);
+      if (!profileRes.ok) throw new Error(`Nie udało się pobrać profilu Quilt: ${profileRes.statusText}`);
+      const profile = await profileRes.json();
+
+      profile.id = versionName;
+      if (!fs.existsSync(versionDir)) {
+        fs.mkdirSync(versionDir, { recursive: true });
+      }
+      fs.writeFileSync(jsonPath, JSON.stringify(profile, null, 2), 'utf8');
+
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[LOADER] Quilt Loader został pomyślnie zainstalowany!`);
       return { success: true, versionId: versionName };
     }
 
@@ -1035,9 +1363,290 @@ async function downloadFileTo(url, destPath) {
   fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
 }
 
+// ─── Universal Java Runtime Resolver ──────────────────────────────────────────
+async function detectAndResolveJava(versionStr, gameRoot, preferredJavaPath, logFn = console.log) {
+  let javaExe = preferredJavaPath?.trim() || '';
+  if (javaExe && fs.existsSync(javaExe)) {
+    logFn(`[JAVA] Używam Javy wskazanej w ustawieniach: ${javaExe}`);
+    return javaExe;
+  }
+
+  const gamePath = gameRoot || path.join(app.getPath('appData'), '.minecraft');
+  let requiredComponent = null;
+  let requiredMajor = null;
+
+  // 1. Sprawdź plik JSON wersji gry, aby odczytać wymagania javaVersion
+  try {
+    const versionJsonPath = path.join(gamePath, 'versions', versionStr, `${versionStr}.json`);
+    if (fs.existsSync(versionJsonPath)) {
+      const vData = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+      if (vData.javaVersion) {
+        requiredComponent = vData.javaVersion.component;
+        requiredMajor = vData.javaVersion.majorVersion;
+      }
+      if (!requiredComponent && vData.inheritsFrom) {
+        const vanillaJsonPath = path.join(gamePath, 'versions', vData.inheritsFrom, `${vData.inheritsFrom}.json`);
+        if (fs.existsSync(vanillaJsonPath)) {
+          const vanData = JSON.parse(fs.readFileSync(vanillaJsonPath, 'utf8'));
+          if (vanData.javaVersion) {
+            requiredComponent = vanData.javaVersion.component;
+            requiredMajor = vanData.javaVersion.majorVersion;
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  // Heurystyka jeśli brak pliku JSON (np. wersje 26.x, 1.21.x itd.)
+  if (!requiredMajor) {
+    if (versionStr.startsWith('26.') || versionStr.includes('26w') || versionStr.startsWith('26-')) {
+      requiredMajor = 25;
+      requiredComponent = 'java-runtime-epsilon';
+    } else if (versionStr.startsWith('1.21') || versionStr === '1.20.5' || versionStr === '1.20.6') {
+      requiredMajor = 21;
+      requiredComponent = 'java-runtime-delta';
+    } else if (versionStr.startsWith('1.17') || versionStr.startsWith('1.18') || versionStr.startsWith('1.19') || versionStr.startsWith('1.20')) {
+      requiredMajor = 17;
+      requiredComponent = 'java-runtime-gamma';
+    } else {
+      requiredMajor = 8;
+      requiredComponent = 'jre-legacy';
+    }
+  }
+
+  const isWin = process.platform === 'win32';
+  const binName = isWin ? 'javaw.exe' : 'java';
+  const binAlt = isWin ? 'java.exe' : 'java';
+
+  // 2. Szukaj w bundlowanych runtime'ach Mojang (.minecraft/runtime)
+  const mcRuntimeBase = path.join(gamePath, 'runtime');
+  const runtimeOrder = [];
+  if (requiredComponent) runtimeOrder.push(requiredComponent);
+
+  if (requiredMajor >= 25) {
+    runtimeOrder.push('java-runtime-epsilon', 'java-runtime-delta', 'java-runtime-gamma');
+  } else if (requiredMajor >= 21) {
+    runtimeOrder.push('java-runtime-delta', 'java-runtime-gamma', 'java-runtime-beta');
+  } else if (requiredMajor >= 17) {
+    runtimeOrder.push('java-runtime-gamma', 'java-runtime-beta', 'java-runtime-delta');
+  } else {
+    runtimeOrder.push('jre-legacy', 'java-runtime-alpha', 'java-runtime-gamma');
+  }
+
+  const uniqueOrder = [...new Set(runtimeOrder)];
+
+  for (const comp of uniqueOrder) {
+    const candidatePaths = [
+      path.join(mcRuntimeBase, comp, isWin ? 'windows' : 'linux', comp, 'bin', binName),
+      path.join(mcRuntimeBase, comp, isWin ? 'windows-x64' : 'linux-x64', comp, 'bin', binName),
+      path.join(mcRuntimeBase, comp, 'bin', binName),
+      path.join(mcRuntimeBase, comp, isWin ? 'windows' : 'linux', comp, 'bin', binAlt),
+      path.join(mcRuntimeBase, comp, 'bin', binAlt)
+    ];
+
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        logFn(`[JAVA] Automatycznie dopasowano oficjalny Java Runtime: ${comp} dla Minecraft ${versionStr} (wymagana Java ${requiredMajor})`);
+        return p;
+      }
+    }
+  }
+
+  // 3. Sprawdź inne znane ścieżki w systemie
+  const extraPaths = isWin ? [
+    'C:\\Program Files\\Eclipse Adoptium\\jdk-25\\bin\\javaw.exe',
+    'C:\\Program Files\\Java\\jdk-25\\bin\\javaw.exe',
+    'C:\\Program Files\\Microsoft\\jdk-25\\bin\\javaw.exe',
+    'C:\\Users\\asdsa\\Desktop\\stormradar\\android-build-env\\jdk-17\\bin\\javaw.exe',
+    'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.12.101-hotspot\\bin\\javaw.exe',
+    'C:\\Program Files\\Eclipse Adoptium\\jdk-17\\bin\\javaw.exe'
+  ] : [
+    '/usr/lib/jvm/java-25-openjdk/bin/java',
+    '/usr/lib/jvm/java-21-openjdk/bin/java',
+    '/usr/lib/jvm/java-17-openjdk/bin/java',
+    '/usr/bin/java'
+  ];
+
+  for (const ep of extraPaths) {
+    if (fs.existsSync(ep)) {
+      if (requiredMajor >= 25 && !ep.includes('25') && !ep.includes('epsilon')) continue;
+      if (requiredMajor === 17 && (ep.includes('21') || ep.includes('25') || ep.includes('26'))) continue;
+
+      logFn(`[JAVA] Znaleziono kompatybilną Javę w systemie: ${ep}`);
+      return ep;
+    }
+  }
+
+  // 3b. Sprawdź odizolowany folder Auto-Java w GG Launcher (.gglauncher/java/java-<major>)
+  const managedJavaRoot = path.join(gamePath, '.gglauncher', 'java', `java-${requiredMajor}`);
+  function findJavaBinary(dir) {
+    if (!fs.existsSync(dir)) return null;
+    const direct = path.join(dir, 'bin', binName);
+    if (fs.existsSync(direct)) return direct;
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          const found = path.join(dir, entry.name, 'bin', binName);
+          if (fs.existsSync(found)) return found;
+          const foundAlt = path.join(dir, entry.name, 'bin', binAlt);
+          if (fs.existsSync(foundAlt)) return foundAlt;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  const managedExisting = findJavaBinary(managedJavaRoot);
+  if (managedExisting) {
+    logFn(`[AUTO-JAVA] Znaleziono odizolowaną Javę ${requiredMajor} w GG Launcher: ${managedExisting}`);
+    return managedExisting;
+  }
+
+  // 4. Auto-pobieranie Adoptium Temurin JRE (8 / 17 / 21) do osobnego folderu, bez konfliktów z systemem
+  if ([8, 17, 21].includes(requiredMajor)) {
+    try {
+      const osTag = isWin ? 'windows' : (process.platform === 'darwin' ? 'mac' : 'linux');
+      const archTag = process.arch === 'arm64' ? 'aarch64' : 'x64';
+      const apiUrl = `https://api.adoptium.net/v3/binary/latest/${requiredMajor}/ga/${osTag}/${archTag}/jre/hotspot/normal/eclipse`;
+      logFn(`[AUTO-JAVA] Brak Javy ${requiredMajor} — automatyczne pobieranie Adoptium Temurin ${requiredMajor} do osobnego folderu...`);
+      fs.mkdirSync(managedJavaRoot, { recursive: true });
+      const archivePath = path.join(managedJavaRoot, isWin ? `jre-${requiredMajor}.zip` : `jre-${requiredMajor}.tar.gz`);
+
+      await downloadUpdateFile(apiUrl, archivePath, (pct) => {
+        if (pct % 20 === 0) logFn(`[AUTO-JAVA] Pobieranie Javy ${requiredMajor}: ${pct}%`);
+      });
+
+      const { execFileSync } = require('child_process');
+      if (isWin) {
+        execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${managedJavaRoot.replace(/'/g, "''")}' -Force`], { windowsHide: true });
+      } else {
+        execFileSync('tar', ['-xzf', archivePath, '-C', managedJavaRoot]);
+      }
+      try { fs.unlinkSync(archivePath); } catch (e) {}
+
+      const extracted = findJavaBinary(managedJavaRoot);
+      if (extracted) {
+        logFn(`[AUTO-JAVA] Pomyślnie zainstalowano Javę ${requiredMajor} w: ${extracted}`);
+        return extracted;
+      }
+    } catch (err) {
+      logFn(`[AUTO-JAVA WARN] Nie udało się pobrać Javy ${requiredMajor}: ${err.message}. Użycie fallbacku.`);
+    }
+  }
+
+  const defaultSys = isWin ? 'javaw' : 'java';
+  logFn(`[JAVA] Używam domyślnej Javy systemowej '${defaultSys}'.`);
+  return defaultSys;
+}
+
+// ─── FPS Boost JVM Flags & options.txt Optimizer ─────────────────────────────
+function parseMemoryGB(memStr) {
+  if (!memStr) return 4;
+  const s = String(memStr).trim().toUpperCase();
+  const num = parseFloat(s);
+  if (isNaN(num)) return 4;
+  if (s.endsWith('M')) return num / 1024;
+  return num;
+}
+
+function getFpsBoostJvmArgs(maxMemory) {
+  const ramGb = parseMemoryGB(maxMemory);
+  const highMem = ramGb >= 12;
+  const flags = [
+    '-XX:+UseG1GC',
+    '-XX:+ParallelRefProcEnabled',
+    '-XX:MaxGCPauseMillis=200',
+    '-XX:+UnlockExperimentalVMOptions',
+    '-XX:+DisableExplicitGC',
+    '-XX:G1NewSizePercent=' + (highMem ? '40' : '30'),
+    '-XX:G1MaxNewSizePercent=' + (highMem ? '50' : '40'),
+    '-XX:G1HeapRegionSize=' + (highMem ? '16M' : '8M'),
+    '-XX:G1ReservePercent=' + (highMem ? '15' : '20'),
+    '-XX:G1HeapWastePercent=5',
+    '-XX:G1MixedGCCountTarget=4',
+    '-XX:InitiatingHeapOccupancyPercent=' + (highMem ? '20' : '15'),
+    '-XX:G1MixedGCLiveThresholdPercent=90',
+    '-XX:G1RSetUpdatingPauseTimePercent=5',
+    '-XX:SurvivorRatio=32',
+    '-XX:+PerfDisableSharedMem',
+    '-XX:MaxTenuringThreshold=1',
+    '-Dusing.aikars.flags=https://mcflags.emc.gs',
+    '-Daikars.new.flags=true'
+  ];
+  if (ramGb >= 2) {
+    flags.push('-XX:+AlwaysPreTouch');
+  }
+  return flags;
+}
+
+function optimizeMinecraftOptions(gameRoot, logFn = () => {}) {
+  const optionsPath = path.join(gameRoot, 'options.txt');
+  const backupPath = path.join(gameRoot, 'options.txt.gg-backup');
+  const optimized = {
+    graphicsMode: '0',
+    fancyGraphics: 'false',
+    renderClouds: 'false',
+    clouds: 'false',
+    particles: '2',
+    entityShadows: 'false',
+    ao: '0',
+    enableVsync: 'false',
+    maxFps: '260',
+    biomeBlendRadius: '0',
+    mipmapLevels: '2',
+    simulationDistance: '6'
+  };
+
+  if (!fs.existsSync(gameRoot)) fs.mkdirSync(gameRoot, { recursive: true });
+
+  let lines = [];
+  if (fs.existsSync(optionsPath)) {
+    if (!fs.existsSync(backupPath)) {
+      fs.copyFileSync(optionsPath, backupPath);
+      logFn('[FPS BOOST] Utworzono kopię zapasową: options.txt.gg-backup');
+    }
+    lines = fs.readFileSync(optionsPath, 'utf8').split(/\r?\n/);
+  }
+
+  // Cap renderDistance at 8 only if it is currently higher than 10 (gives big FPS gain on weak GPUs)
+  let currentRd = null;
+  for (const line of lines) {
+    if (line.startsWith('renderDistance:')) {
+      currentRd = parseInt(line.split(':')[1], 10);
+      break;
+    }
+  }
+  if (currentRd !== null && !Number.isNaN(currentRd) && currentRd > 10) {
+    optimized.renderDistance = '8';
+  }
+
+  const seen = new Set();
+  const out = lines.map(line => {
+    const colon = line.indexOf(':');
+    if (colon === -1) return line;
+    const key = line.slice(0, colon);
+    if (Object.prototype.hasOwnProperty.call(optimized, key)) {
+      seen.add(key);
+      return `${key}:${optimized[key]}`;
+    }
+    return line;
+  });
+
+  for (const [k, v] of Object.entries(optimized)) {
+    if (!seen.has(k)) {
+      // Only add clouds/renderClouds/graphicsMode carefully; safe for all modern MC
+      if (k === 'clouds') continue;
+      out.push(`${k}:${v}`);
+    }
+  }
+
+  fs.writeFileSync(optionsPath, out.join('\n'), 'utf8');
+  logFn('[FPS BOOST] Zoptymalizowano ustawienia grafiki w options.txt (maxFps: 260, VSync OFF, particles: minimal, fast graphics).');
+}
+
 // ─── Custom modded launcher (Forge / NeoForge / Fabric) ─────────────────────
 async function launchModded(opts) {
-  const { version, username, uuid, maxMemory, minMemory, javaPath, width, height } = opts;
+  const { version, username, uuid, maxMemory, minMemory, javaPath, width, height, fpsBoost, fpsOptimizeOptions } = opts;
   let { gameRoot } = opts;
 
   const log = (msg) => { if (mainWindow) mainWindow.webContents.send('launch-logs', msg); };
@@ -1150,21 +1759,45 @@ async function launchModded(opts) {
   const MC_LIBS    = 'https://libraries.minecraft.net/';
   const NEO_MAVEN  = 'https://maven.neoforged.net/releases/';
 
-  for (const lib of (merged.libraries || [])) {
-    // Check OS rules
-    if (lib.rules) {
-      const blocked = lib.rules.some(r =>
-        r.action === 'disallow' && (!r.os || r.os.name === 'windows')
-      );
-      if (blocked) continue;
-      const hasAllow = lib.rules.some(r => r.action === 'allow');
-      if (hasAllow) {
-        const allowed = lib.rules.some(r =>
-          r.action === 'allow' && (!r.os || r.os.name === 'windows')
-        );
-        if (!allowed) continue;
+  const currentOs = process.platform === 'win32' ? 'windows' : (process.platform === 'darwin' ? 'osx' : 'linux');
+  const currentArch = process.arch === 'x64' ? 'x64' : (process.arch === 'ia32' ? 'x86' : process.arch);
+
+  function ruleMatches(r, features) {
+    if (r.os) {
+      if (r.os.name && r.os.name !== currentOs) return false;
+      if (r.os.arch) {
+        if (r.os.arch === 'x86' && currentArch !== 'x86') return false;
+        if (r.os.arch === 'x64' && currentArch !== 'x64') return false;
+      }
+      if (r.os.version) {
+        try {
+          const osRel = require('os').release();
+          if (!new RegExp(r.os.version).test(osRel)) return false;
+        } catch(e) {}
       }
     }
+    if (r.features && features) {
+      for (const [feat, val] of Object.entries(r.features)) {
+        if (Boolean(features[feat]) !== Boolean(val)) return false;
+      }
+    }
+    return true;
+  }
+
+  function evaluateRules(rules, features) {
+    if (!rules || !Array.isArray(rules) || rules.length === 0) return true;
+    let allowed = !rules.some(r => r.action === 'allow');
+    for (const r of rules) {
+      if (ruleMatches(r, features)) {
+        allowed = (r.action === 'allow');
+      }
+    }
+    return allowed;
+  }
+
+  for (const lib of (merged.libraries || [])) {
+    // Check OS rules
+    if (lib.rules && !evaluateRules(lib.rules)) continue;
 
     let libPath = '';
     let libUrl  = '';
@@ -1310,12 +1943,23 @@ async function launchModded(opts) {
     '${classpath}':           cpStr,
     '${user_properties}':     '{}',
     '${auth_session}':        'dummy_access_token',
+    '${clientid}':            'dummy_client_id',
+    '${auth_xuid}':           '0',
     '${resolution_width}':    String(width  || 1024),
     '${resolution_height}':   String(height || 768),
     '${library_directory}':   librariesDir,
     '${classpath_separator}': path.delimiter,
     '${primary_jar}':         clientJarPath,
     '${libraries_directory}': librariesDir,
+  };
+
+  const activeFeatures = {
+    is_demo_user: false,
+    has_custom_resolution: !!(width && height),
+    has_quick_plays_support: false,
+    is_quick_play_singleplayer: false,
+    is_quick_play_multiplayer: false,
+    is_quick_play_realms: false
   };
 
   function fillArg(a) {
@@ -1331,40 +1975,12 @@ async function launchModded(opts) {
       if (typeof a === 'string') {
         out.push(fillArg(a));
       } else if (a && typeof a === 'object') {
-        // Conditional arg
-        let ok = true;
-        if (a.rules) {
-          ok = a.rules.every(r => {
-            // Check OS rules
-            if (r.os) {
-              const osMatch = r.os.name === 'windows';
-              if (r.action === 'allow' && !osMatch) return false;
-              if (r.action === 'disallow' && osMatch) return false;
-            }
-            // Check features rules
-            if (r.features) {
-              if (r.features.is_demo_user !== undefined) {
-                // We are not running a demo user
-                const isDemo = false;
-                if (r.action === 'allow' && !isDemo) return false;
-                if (r.action === 'disallow' && isDemo) return false;
-              }
-              if (r.features.has_custom_resolution !== undefined) {
-                const hasRes = !!(width && height);
-                if (r.action === 'allow' && !hasRes) return false;
-                if (r.action === 'disallow' && hasRes) return false;
-              }
-            }
-            return true;
-          });
-        }
-        if (ok) {
-          // Handle BOTH "value" (standard Forge 1.20+) and "values" (Forge 1.19.x / TLauncher JSONs)
-          const rawVals = (a.value !== undefined) ? a.value : a.values;
-          if (rawVals !== undefined) {
-            const vals = Array.isArray(rawVals) ? rawVals : [rawVals];
-            vals.forEach(v => { if (v !== undefined) out.push(fillArg(String(v))); });
-          }
+        if (!evaluateRules(a.rules, activeFeatures)) continue;
+        // Handle BOTH "value" (standard Forge 1.20+) and "values" (Forge 1.19.x / TLauncher JSONs)
+        const rawVals = (a.value !== undefined) ? a.value : a.values;
+        if (rawVals !== undefined) {
+          const vals = Array.isArray(rawVals) ? rawVals : [rawVals];
+          vals.forEach(v => { if (v !== undefined) out.push(fillArg(String(v))); });
         }
       }
     }
@@ -1423,9 +2039,23 @@ async function launchModded(opts) {
     '--add-opens', 'java.base/java.nio.file=ALL-UNNAMED',
   ];
 
+  const fpsArgs = [];
+  if (fpsBoost) {
+    const existingSet = new Set(fixedJvmArgs.map(a => String(a).split('=')[0]));
+    for (const flag of getFpsBoostJvmArgs(maxMemory)) {
+      const flagKey = flag.split('=')[0];
+      if (!existingSet.has(flagKey)) fpsArgs.push(flag);
+    }
+    log(`[FPS BOOST] Aktywowano ${fpsArgs.length} zoptymalizowanych flag JVM (G1GC / Aikar tuning).`);
+  }
+  if (fpsOptimizeOptions) {
+    try { optimizeMinecraftOptions(gameRoot, log); } catch (e) { log(`[FPS BOOST WARN] ${e.message}`); }
+  }
+
   const fullArgs = [
     `-Xmx${maxMemory || '4G'}`,
     `-Xms${minMemory || '1G'}`,
+    ...fpsArgs,
     ...JAVA_OPENS,
     ...fixedJvmArgs,
     merged.mainClass,
@@ -1433,46 +2063,7 @@ async function launchModded(opts) {
   ];
 
   // 8. Auto-detect correct Java runtime based on Minecraft version requirements
-  // Forge 1.19.x requires Java 17 - using system Java 26 causes ConcurrentModificationException
-  // Use bundled Minecraft runtimes from official launcher if available
-  let javaExe = javaPath?.trim() || '';
-
-  if (!javaExe) {
-    // Determine required Java version from vanilla JSON javaVersion field
-    const requiredComponent = vanillaJson?.javaVersion?.component || null;
-    const requiredMajor = vanillaJson?.javaVersion?.majorVersion || 17;
-
-    const mcRuntimeBase = path.join(app.getPath('appData'), '.minecraft', 'runtime');
-
-    // Priority list: exact component match, then by version
-    const runtimeOrder = [];
-    if (requiredComponent) runtimeOrder.push(requiredComponent);
-
-    // Add alternatives by major version
-    if (requiredMajor <= 17) {
-      runtimeOrder.push('java-runtime-gamma', 'java-runtime-beta');
-    } else if (requiredMajor <= 21) {
-      runtimeOrder.push('java-runtime-delta', 'java-runtime-gamma', 'java-runtime-beta');
-    } else {
-      runtimeOrder.push('java-runtime-epsilon', 'java-runtime-delta', 'java-runtime-gamma');
-    }
-
-    for (const component of runtimeOrder) {
-      const candidate = path.join(mcRuntimeBase, component, 'windows', component, 'bin', 'javaw.exe');
-      if (fs.existsSync(candidate)) {
-        javaExe = candidate;
-        log(`[MOD] Automatycznie wybrano Java runtime: ${component} (wymagana Java ${requiredMajor})`);
-        break;
-      }
-    }
-
-    if (!javaExe) {
-      javaExe = 'javaw';
-      log(`[MOD OSTRZEŻENIE] Nie znaleziono bundlowanej Javy ${requiredMajor}. Używam systemowej javaw. Forge może nie działać!`);
-    }
-  } else {
-    log(`[MOD] Używam Javy z ustawień: ${javaExe}`);
-  }
+  const javaExe = await detectAndResolveJava(version, gameRoot, javaPath, log);
 
   status('Uruchamianie Minecraft...');
   log(`[MOD] Klasa główna: ${merged.mainClass}`);
@@ -1521,6 +2112,8 @@ ipcMain.handle('launch-game', async (event, options) => {
     const versionStr = version || '1.20.1';
     const isModded = (
       versionStr.startsWith('fabric-loader-') ||
+      versionStr.startsWith('quilt-loader-') ||
+      versionStr.startsWith('gg-loader-') ||
       versionStr.toLowerCase().includes('forge') ||
       versionStr.toLowerCase().includes('neoforge')
     );
@@ -1537,13 +2130,15 @@ ipcMain.handle('launch-game', async (event, options) => {
         javaPath,
         width,
         height,
-        isModpack: options.isModpack
+        isModpack: options.isModpack,
+        fpsBoost: !!options.fpsBoost,
+        fpsOptimizeOptions: !!options.fpsOptimizeOptions
       });
     }
 
 
     let baseVersion = versionStr;
-    const match = versionStr.match(/1\.\d+(\.\d+)?/);
+    const match = versionStr.match(/(?:1\.\d+(\.\d+)?|\d+\.\d+(\.\d+)?|\d+w\d+[a-z]?)/);
     if (match) {
       baseVersion = match[0];
     }
@@ -1565,24 +2160,36 @@ ipcMain.handle('launch-game', async (event, options) => {
       meta: { type: 'mojang' }
     };
 
+    const isSnapshot = baseVersion.includes('snapshot') || baseVersion.includes('-rc') || baseVersion.includes('-pre') || /\d+w\d+/.test(baseVersion);
     const opts = {
       authorization: authSession,
       root: gameRoot,
-      version: { number: baseVersion, type: 'release' },
+      version: { number: baseVersion, type: isSnapshot ? 'snapshot' : 'release' },
       memory: { max: maxMemory || '4G', min: minMemory || '2G' }
     };
+
+    if (options.fpsBoost) {
+      opts.customArgs = getFpsBoostJvmArgs(maxMemory || '4G');
+      if (mainWindow) mainWindow.webContents.send('launch-logs', `[FPS BOOST] Aktywowano ${opts.customArgs.length} zoptymalizowanych flag JVM (G1GC / Aikar tuning).`);
+    }
+    if (options.fpsOptimizeOptions) {
+      try {
+        optimizeMinecraftOptions(gameRoot, (msg) => {
+          if (mainWindow) mainWindow.webContents.send('launch-logs', msg);
+        });
+      } catch (e) {
+        if (mainWindow) mainWindow.webContents.send('launch-logs', `[FPS BOOST WARN] ${e.message}`);
+      }
+    }
     
     if (isModded) {
       opts.version.custom = versionStr;
       if (mainWindow) mainWindow.webContents.send('launch-logs', `[SYSTEM] Uruchamianie modowanej wersji przez MCLC: ${versionStr}`);
     }
 
-    let finalJavaPath = 'javaw';
-    if (javaPath && javaPath.trim() !== '') {
-      finalJavaPath = javaPath.trim();
-      if (finalJavaPath.endsWith('java.exe')) finalJavaPath = finalJavaPath.replace(/java\.exe$/, 'javaw.exe');
-      else if (finalJavaPath.endsWith('java')) finalJavaPath = finalJavaPath.replace(/java$/, 'javaw');
-    }
+    const finalJavaPath = await detectAndResolveJava(baseVersion, gameRoot, javaPath, (msg) => {
+      if (mainWindow) mainWindow.webContents.send('launch-logs', msg);
+    });
     opts.javaPath = finalJavaPath;
 
     if (width && height) opts.window = { width: parseInt(width), height: parseInt(height) };
@@ -1626,8 +2233,360 @@ ipcMain.handle('launch-game', async (event, options) => {
   }
 });
 
+// ═══════════════════════════════════════ MODPACK IMPORT / EXPORT (.mrpack / .zip) ═══════════════════════════════════════
 
-// ═══════════════════════════════════════ AUTO-UPDATE SYSTEM ═══════════════════════════════════════
+function hashBuffer(buf, algo) {
+  return crypto.createHash(algo).update(buf).digest('hex');
+}
+
+function sanitizeFileName(name) {
+  return String(name || 'GG_Modpack').replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_').trim() || 'GG_Modpack';
+}
+
+function detectLoaderFromModrinthDeps(deps) {
+  if (!deps || typeof deps !== 'object') return 'Fabric';
+  if (deps['neoforge']) return 'NeoForge';
+  if (deps['forge']) return 'Forge';
+  if (deps['fabric-loader'] || deps['quilt-loader']) return 'Fabric';
+  return 'Vanilla';
+}
+
+function loaderToModrinthDepKey(loader) {
+  const l = String(loader || '').toLowerCase();
+  if (l === 'neoforge') return 'neoforge';
+  if (l === 'forge') return 'forge';
+  if (l === 'fabric') return 'fabric-loader';
+  return null;
+}
+
+ipcMain.handle('export-modpack', async (event, options) => {
+  try {
+    const { modpack, gameDirectory } = options || {};
+    if (!modpack || !modpack.name) {
+      return { success: false, error: 'Brak danych modpacka do eksportu.' };
+    }
+
+    const safeName = sanitizeFileName(modpack.name);
+    const saveRes = await dialog.showSaveDialog(mainWindow, {
+      title: 'Eksportuj paczkę modów',
+      defaultPath: `${safeName}.mrpack`,
+      filters: [
+        { name: 'Modrinth Modpack (*.mrpack)', extensions: ['mrpack'] },
+        { name: 'Archiwum ZIP (*.zip)', extensions: ['zip'] }
+      ]
+    });
+
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { success: false, canceled: true };
+    }
+
+    const destPath = saveRes.filePath;
+    const isMrpack = destPath.toLowerCase().endsWith('.mrpack');
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+    const modsDir = path.join(gameRoot, 'mods');
+
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip();
+
+    const mods = Array.isArray(modpack.mods) ? modpack.mods : [];
+    const ggManifest = {
+      format: 'gg-launcher-modpack',
+      formatVersion: 1,
+      name: modpack.name,
+      loader: modpack.loader || 'Fabric',
+      version: modpack.version || '1.20.1',
+      exportedAt: new Date().toISOString(),
+      mods: mods.map(m => ({
+        id: m.id || '',
+        name: m.name || m.filename || 'Mod',
+        icon: m.icon || '',
+        url: m.url || '',
+        filename: m.filename || '',
+        sha1: m.sha1 || '',
+        sha512: m.sha512 || '',
+        localOnly: !!m.localOnly
+      }))
+    };
+
+    zip.addFile('gg-modpack.json', Buffer.from(JSON.stringify(ggManifest, null, 2), 'utf8'));
+
+    const mrpackFiles = [];
+    let bundledJars = 0;
+
+    for (const mod of mods) {
+      if (!mod || !mod.filename) continue;
+      const safeModFile = path.basename(mod.filename);
+      const localJarPath = path.join(modsDir, safeModFile);
+      let sha1 = mod.sha1 || '';
+      let sha512 = mod.sha512 || '';
+      let fileSize = 0;
+
+      if (fs.existsSync(localJarPath)) {
+        const buf = fs.readFileSync(localJarPath);
+        fileSize = buf.length;
+        sha1 = hashBuffer(buf, 'sha1');
+        sha512 = hashBuffer(buf, 'sha512');
+
+        if (!isMrpack || mod.localOnly || !mod.url) {
+          const jarEntryPath = isMrpack ? `overrides/mods/${safeModFile}` : `mods/${safeModFile}`;
+          zip.addFile(jarEntryPath, buf);
+          bundledJars++;
+        }
+      }
+
+      if (mod.url && !mod.localOnly) {
+        mrpackFiles.push({
+          path: `mods/${safeModFile}`,
+          hashes: {
+            sha1: sha1 || '0000000000000000000000000000000000000000',
+            sha512: sha512 || '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+          },
+          env: { client: 'required', server: 'required' },
+          downloads: [mod.url],
+          fileSize: fileSize
+        });
+      }
+    }
+
+    if (isMrpack) {
+      const deps = { minecraft: modpack.version || '1.20.1' };
+      const depKey = loaderToModrinthDepKey(modpack.loader);
+      if (depKey) deps[depKey] = '*';
+
+      const mrpackIndex = {
+        formatVersion: 1,
+        game: 'minecraft',
+        versionId: '1.0.0',
+        name: modpack.name,
+        summary: `Wyeksportowano z GG Launcher (${modpack.loader || 'Fabric'} ${modpack.version || '1.20.1'})`,
+        files: mrpackFiles,
+        dependencies: deps
+      };
+      zip.addFile('modrinth.index.json', Buffer.from(JSON.stringify(mrpackIndex, null, 2), 'utf8'));
+    }
+
+    zip.writeZip(destPath);
+    return {
+      success: true,
+      filePath: destPath,
+      format: isMrpack ? 'mrpack' : 'zip',
+      modCount: mods.length,
+      bundledJars
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('import-modpack', async (event, options) => {
+  try {
+    const { gameDirectory } = options || {};
+    const openRes = await dialog.showOpenDialog(mainWindow, {
+      title: 'Importuj paczkę modów (.mrpack / .zip)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Paczki modów (*.mrpack, *.zip)', extensions: ['mrpack', 'zip'] }
+      ]
+    });
+
+    if (openRes.canceled || !openRes.filePaths || openRes.filePaths.length === 0) {
+      return { success: false, canceled: true };
+    }
+
+    const archivePath = openRes.filePaths[0];
+    const baseName = path.basename(archivePath, path.extname(archivePath));
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+    const modsDir = path.join(gameRoot, 'mods');
+
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip(archivePath);
+    const entries = zip.getEntries();
+
+    const findEntry = (name) => entries.find(e => e.entryName.replace(/\\/g, '/').toLowerCase() === name.toLowerCase());
+    const ggEntry = findEntry('gg-modpack.json');
+    const mrEntry = findEntry('modrinth.index.json');
+
+    let modpack = {
+      id: `mp-${Date.now()}`,
+      name: baseName,
+      loader: 'Fabric',
+      version: '1.20.1',
+      mods: []
+    };
+
+    if (ggEntry) {
+      const data = JSON.parse(ggEntry.getData().toString('utf8'));
+      modpack.name = data.name || baseName;
+      modpack.loader = data.loader || 'Fabric';
+      modpack.version = data.version || '1.20.1';
+      modpack.mods = Array.isArray(data.mods) ? data.mods.filter(m => m && (m.url || m.filename)) : [];
+    } else if (mrEntry) {
+      const idx = JSON.parse(mrEntry.getData().toString('utf8'));
+      modpack.name = idx.name || baseName;
+      modpack.version = (idx.dependencies && idx.dependencies.minecraft) || '1.20.1';
+      modpack.loader = detectLoaderFromModrinthDeps(idx.dependencies);
+      modpack.mods = (Array.isArray(idx.files) ? idx.files : [])
+        .filter(f => f && f.path && f.path.toLowerCase().endsWith('.jar') && Array.isArray(f.downloads) && f.downloads.length > 0)
+        .map((f, i) => {
+          const fname = path.basename(f.path.replace(/\\/g, '/'));
+          return {
+            id: `mr-${Date.now()}-${i}`,
+            name: fname.replace(/\.jar$/i, ''),
+            icon: '',
+            url: f.downloads[0],
+            filename: fname,
+            sha1: (f.hashes && f.hashes.sha1) || '',
+            sha512: (f.hashes && f.hashes.sha512) || ''
+          };
+        });
+    }
+
+    // Extract bundled .jar overrides (from overrides/mods/ or mods/ or root)
+    let extractedJars = 0;
+    const knownFilenames = new Set(modpack.mods.map(m => (m.filename || '').toLowerCase()));
+    for (const entry of entries) {
+      if (entry.isDirectory) continue;
+      const normalized = entry.entryName.replace(/\\/g, '/');
+      const lower = normalized.toLowerCase();
+      const isJar = lower.endsWith('.jar');
+      const inMods = lower.startsWith('overrides/mods/') || lower.startsWith('mods/') || (!ggEntry && !mrEntry && !normalized.includes('/'));
+      if (isJar && inMods) {
+        if (!fs.existsSync(modsDir)) fs.mkdirSync(modsDir, { recursive: true });
+        const jarName = path.basename(normalized);
+        fs.writeFileSync(path.join(modsDir, jarName), entry.getData());
+        extractedJars++;
+        if (!knownFilenames.has(jarName.toLowerCase())) {
+          modpack.mods.push({
+            id: `local-${Date.now()}-${extractedJars}`,
+            name: jarName.replace(/\.jar$/i, ''),
+            icon: '',
+            url: '',
+            filename: jarName,
+            localOnly: true
+          });
+          knownFilenames.add(jarName.toLowerCase());
+        }
+      }
+    }
+
+    return {
+      success: true,
+      modpack,
+      extractedJars,
+      sourcePath: archivePath
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// ═══════════════════════════════════════ FPS BOOST & LOW-RESOURCE HELPERS ═══════════════════════════════════════
+
+ipcMain.handle('restore-mc-options', async (event, options) => {
+  try {
+    const { gameDirectory } = options || {};
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+    const optionsPath = path.join(gameRoot, 'options.txt');
+    const backupPath = path.join(gameRoot, 'options.txt.gg-backup');
+    if (!fs.existsSync(backupPath)) {
+      return { success: false, error: 'Brak kopii zapasowej options.txt.gg-backup.' };
+    }
+    fs.copyFileSync(backupPath, optionsPath);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('install-fps-mods', async (event, options) => {
+  try {
+    const { gameDirectory, gameVersion, loaderType } = options || {};
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+    const modsDir = path.join(gameRoot, 'mods');
+    let loader = String(loaderType || 'Fabric').toLowerCase();
+    if (loader === 'ggloader' || loader === 'gg loader') loader = 'fabric';
+    const mcVer = String(gameVersion || '1.20.1').trim();
+
+    if (loader === 'vanilla') {
+      return { success: false, error: 'Wybierz silnik Fabric, Quilt, GG Loader, Forge lub NeoForge, aby zainstalować mody FPS.' };
+    }
+
+    if (!fs.existsSync(modsDir)) fs.mkdirSync(modsDir, { recursive: true });
+
+    const slugs = (loader === 'fabric' || loader === 'quilt')
+      ? ['sodium', 'lithium', 'ferrite-core', 'immediatelyfast', 'entityculling']
+      : loader === 'neoforge'
+        ? ['sodium', 'embeddium', 'lithium', 'ferrite-core', 'immediatelyfast', 'entityculling']
+        : ['embeddium', 'rubidium', 'ferrite-core', 'immediatelyfast', 'entityculling', 'modernfix'];
+
+    const installed = [];
+    const alreadyPresent = [];
+    const skipped = [];
+    const existingFiles = fs.readdirSync(modsDir).map(f => f.toLowerCase());
+
+    for (const slug of slugs) {
+      // Skip embeddium if sodium already installed (NeoForge) and rubidium if embeddium already installed (Forge)
+      if (slug === 'embeddium' && installed.concat(alreadyPresent).some(x => x.toLowerCase().includes('sodium'))) continue;
+      if (slug === 'rubidium' && installed.concat(alreadyPresent).some(x => x.toLowerCase().includes('embeddium'))) continue;
+      try {
+        const apiUrl = `https://api.modrinth.com/v2/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVer]))}&loaders=${encodeURIComponent(JSON.stringify([loader]))}`;
+        const res = await fetch(apiUrl, { headers: { 'User-Agent': 'Antigravity/GG-Launcher/1.0.4 (contact@ggnetwork.pl)' } });
+        if (!res.ok) { skipped.push(`${slug} (brak)`); continue; }
+        const versions = await res.json();
+        if (!Array.isArray(versions) || versions.length === 0) { skipped.push(`${slug} (brak dla ${mcVer})`); continue; }
+
+        // Prefer release versions over beta/alpha when available
+        const preferred = versions.find(v => v.version_type === 'release') || versions[0];
+        const file = preferred.files.find(f => f.primary) || preferred.files[0];
+        if (!file || !file.url || !file.filename) { skipped.push(`${slug} (brak pliku)`); continue; }
+
+        const safeName = path.basename(file.filename);
+        const dest = path.join(modsDir, safeName);
+        if (fs.existsSync(dest) || existingFiles.includes(safeName.toLowerCase())) {
+          alreadyPresent.push(safeName);
+          continue;
+        }
+        const dlRes = await fetch(file.url, { headers: { 'User-Agent': 'Antigravity/GG-Launcher/1.0.4 (contact@ggnetwork.pl)' } });
+        if (!dlRes.ok) { skipped.push(`${slug} (HTTP ${dlRes.status})`); continue; }
+        fs.writeFileSync(dest, Buffer.from(await dlRes.arrayBuffer()));
+        existingFiles.push(safeName.toLowerCase());
+        installed.push(safeName);
+      } catch (e) {
+        skipped.push(`${slug} (${e.message})`);
+      }
+    }
+
+    const allOk = installed.concat(alreadyPresent);
+    if (allOk.length === 0) {
+      return { success: false, error: `Nie znaleziono kompatybilnych modów FPS dla Minecraft ${mcVer} (${loader}). Pominięte: ${skipped.join(', ')}` };
+    }
+
+    return { success: true, installed: allOk, newlyInstalled: installed, skipped };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('set-game-running-state', async (event, options) => {
+  const { running, hideOnLaunch } = options || {};
+  if (!mainWindow || mainWindow.isDestroyed()) return { success: false };
+  try {
+    if (running) {
+      mainWindow.webContents.setBackgroundThrottling(true);
+      if (hideOnLaunch) {
+        mainWindow.minimize();
+      }
+    } else {
+      if (hideOnLaunch && mainWindow.isMinimized()) {
+        mainWindow.restore();
+        mainWindow.focus();
+      }
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
 
 // Helper to check for updates on GitHub Releases
 async function checkForUpdates() {
@@ -1729,10 +2688,99 @@ ipcMain.handle('is-developer', () => {
   return !!(devConfig && devConfig.isDeveloper);
 });
 
+// IPC get developer configuration
+ipcMain.handle('get-dev-config', () => {
+  const pkg = require('./package.json');
+  const token = devConfig?.github?.token || '';
+  return {
+    isDeveloper: !!(devConfig && devConfig.isDeveloper),
+    owner: (devConfig && devConfig.github && devConfig.github.owner) || pkg.updateConfig?.owner || 'gabrysrojewski75-lab',
+    repo: (devConfig && devConfig.github && devConfig.github.repo) || pkg.updateConfig?.repo || 'GG-Launcher',
+    hasToken: !!token,
+    tokenPreview: token ? (token.substring(0, 8) + '...' + token.slice(-4)) : ''
+  };
+});
+
+// IPC test GitHub token
+ipcMain.handle('test-github-token', async (event, tokenToTest) => {
+  try {
+    const t = tokenToTest ? tokenToTest.trim() : (devConfig?.github?.token || '');
+    if (!t) return { success: false, error: 'Brak tokenu. Wklej token w polu i kliknij Zapisz.' };
+
+    const res = await fetch('https://api.github.com/user', {
+      headers: {
+        'Authorization': `token ${t}`,
+        'User-Agent': 'GG-Launcher-Developer'
+      }
+    });
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        return { success: false, error: 'Nieprawidłowy lub wygasły token (401 Bad credentials). Wygeneruj nowy Personal Access Token (classic) z uprawnieniem "repo".' };
+      }
+      const errText = await res.text();
+      return { success: false, error: `Błąd GitHub API (${res.status}): ${errText}` };
+    }
+
+    const userData = await res.json();
+    return {
+      success: true,
+      user: userData.login,
+      name: userData.name || userData.login,
+      scopes: res.headers.get('x-oauth-scopes') || 'repo'
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// IPC save developer GitHub token
+ipcMain.handle('save-dev-token', async (event, newToken) => {
+  try {
+    if (!devConfig) devConfig = { isDeveloper: true, github: {} };
+    if (!devConfig.github) devConfig.github = {};
+    const cleanToken = (newToken || '').trim();
+    devConfig.github.token = cleanToken;
+    if (!devConfig.github.owner) devConfig.github.owner = 'gabrysrojewski75-lab';
+    if (!devConfig.github.repo) devConfig.github.repo = 'GG-Launcher';
+    devConfig.isDeveloper = true;
+    devConfig.projectDir = getProjectRoot();
+
+    const targets = [
+      devConfigPath,
+      path.join(app.getPath('userData'), 'update_config.json'),
+      'C:\\Users\\asdsa\\Desktop\\GG Launcher\\update_config.json'
+    ];
+    for (const t of targets) {
+      try {
+        const dir = path.dirname(t);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(t, JSON.stringify(devConfig, null, 2), 'utf8');
+      } catch (e) {}
+    }
+
+    const projectRoot = getProjectRoot();
+    if (cleanToken && projectRoot) {
+      exec(`git remote set-url origin https://${cleanToken}@github.com/${devConfig.github.owner}/${devConfig.github.repo}.git`, { cwd: projectRoot }, () => {});
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
 // IPC developer action to compile, upload and release update
 ipcMain.handle('release-update', async (event) => {
   try {
-    const pkgPath = path.join(__dirname, 'package.json');
+    const projectRoot = getProjectRoot();
+    if (!projectRoot || !fs.existsSync(projectRoot)) {
+      throw new Error(`Nie odnaleziono katalogu źródłowego projektu GG Launcher na dysku (oczekiwano: C:\\Users\\asdsa\\Desktop\\GG Launcher).`);
+    }
+
+    const pkgPath = path.join(projectRoot, 'package.json');
+    if (!fs.existsSync(pkgPath)) {
+      throw new Error(`Brak pliku package.json w katalogu: ${projectRoot}`);
+    }
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     
     const owner = (devConfig && devConfig.github && devConfig.github.owner) || (pkg.updateConfig && pkg.updateConfig.owner);
@@ -1740,7 +2788,31 @@ ipcMain.handle('release-update', async (event) => {
     const token = devConfig && devConfig.github && devConfig.github.token;
 
     if (!owner || !repo || !token || owner.includes('TWÓJ_') || token.includes('TWÓJ_')) {
-      throw new Error('Skonfiguruj poprawnie dane GitHub (owner, repo, token) w pliku update_config.json!');
+      throw new Error('Skonfiguruj poprawnie token GitHub w Panelu Dewelopera!');
+    }
+
+    if (mainWindow) {
+      mainWindow.webContents.send('release-status', `[1/5] Weryfikacja tokenu GitHub...`);
+    }
+
+    // 0. Sprawdzenie poprawności tokenu przed kompilacją
+    const testRes = await fetch('https://api.github.com/user', {
+      headers: {
+        'Authorization': `token ${token}`,
+        'User-Agent': 'GG-Launcher-Developer'
+      }
+    });
+
+    if (!testRes.ok) {
+      if (testRes.status === 401) {
+        throw new Error('Twój token GitHub jest nieprawidłowy lub wygasł (401 Bad credentials). Wklej aktualny token z uprawnieniem "repo" w Panelu Dewelopera powyżej.');
+      }
+      throw new Error(`Błąd autoryzacji GitHub API (${testRes.status}): ${testRes.statusText}`);
+    }
+
+    const userData = await testRes.json();
+    if (mainWindow) {
+      mainWindow.webContents.send('release-status', `[1/5] Token zweryfikowany pomyślnie (zalogowano jako @${userData.login}).`);
     }
 
     // 1. Podbicie wersji w package.json
@@ -1752,34 +2824,70 @@ ipcMain.handle('release-update', async (event) => {
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), 'utf8');
 
     if (mainWindow) {
-      mainWindow.webContents.send('release-status', `[1/4] Podbito wersję z v${oldVersion} do v${newVersion}...`);
+      mainWindow.webContents.send('release-status', `[2/5] Podbito wersję z v${oldVersion} do v${newVersion}...`);
     }
 
-    // 2. Kompilacja za pomocą electron-builder
+    // 2. Kompilacja za pomocą electron-builder (w folderze projektu źródłowego)
     if (mainWindow) {
-      mainWindow.webContents.send('release-status', `[2/4] Kompilowanie nowego instalatora (to zajmie około minuty)...`);
+      mainWindow.webContents.send('release-status', `[3/5] Kompilowanie instalatora (katalog: ${projectRoot})...`);
     }
 
     await new Promise((resolve, reject) => {
-      exec('npm run dist', { cwd: __dirname }, (error, stdout, stderr) => {
-        if (error) {
-          reject(new Error(`Kompilacja nie powiodła się: ${error.message}`));
-        } else {
-          resolve();
-        }
+      const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const child = spawn(npmCmd, ['run', 'dist'], {
+        cwd: projectRoot,
+        shell: true,
+        env: process.env
+      });
+
+      child.stdout.on('data', (d) => {
+        const text = d.toString().trim();
+        if (text && mainWindow) mainWindow.webContents.send('release-status', text);
+      });
+      child.stderr.on('data', (d) => {
+        const text = d.toString().trim();
+        if (text && mainWindow) mainWindow.webContents.send('release-status', text);
+      });
+
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Kompilacja zakończyła się kodem błędu: ${code}`));
+      });
+
+      child.on('error', (err) => {
+        reject(new Error(`Błąd uruchomienia npm: ${err.message}`));
       });
     });
 
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.join(projectRoot, 'dist');
     const installerFile = `gg-launcher Setup ${newVersion}.exe`;
     const installerPath = path.join(distDir, installerFile);
+    const portableFile = `gg-launcher ${newVersion}.exe`;
+    const portablePath = path.join(distDir, portableFile);
+    const linuxFile = `gg-launcher-${newVersion}.tar.gz`;
+    const linuxPath = path.join(distDir, linuxFile);
 
     if (!fs.existsSync(installerPath)) {
       throw new Error(`Nie odnaleziono gotowego instalatora pod ścieżką: ${installerPath}`);
     }
 
+    // Kopiuj do folderów Windows 11 i Linux
+    try {
+      const win11Dir = path.join(projectRoot, 'Windows 11');
+      const linuxDir = path.join(projectRoot, 'Linux');
+      if (fs.existsSync(win11Dir)) {
+        fs.copyFileSync(installerPath, path.join(win11Dir, `GG-Launcher-Setup-Windows11.exe`));
+        if (fs.existsSync(portablePath)) {
+          fs.copyFileSync(portablePath, path.join(win11Dir, `GG-Launcher-Portable-Windows11.exe`));
+        }
+      }
+      if (fs.existsSync(linuxDir) && fs.existsSync(linuxPath)) {
+        fs.copyFileSync(linuxPath, path.join(linuxDir, `gg-launcher-${newVersion}-linux-x64.tar.gz`));
+      }
+    } catch (copyErr) {}
+
     if (mainWindow) {
-      mainWindow.webContents.send('release-status', `[3/4] Tworzenie wydania v${newVersion} na GitHubie...`);
+      mainWindow.webContents.send('release-status', `[4/5] Tworzenie wydania v${newVersion} na GitHubie...`);
     }
 
     // 3. Tworzenie wydania (Release) na GitHubie
@@ -1794,7 +2902,20 @@ ipcMain.handle('release-update', async (event) => {
       body: JSON.stringify({
         tag_name: `v${newVersion}`,
         name: `GG Launcher v${newVersion}`,
-        body: `Automatyczna przymusowa aktualizacja GG Launcher wydana przez dewelopera.`,
+        body: `## GG Launcher v${newVersion}
+
+### Dostępne platformy:
+- Windows 11 / 10 (Setup i Portable, x64)
+- Windows 7 / 8 / 8.1 (x64, Electron 22)
+- Linux x64 (.tar.gz)
+- Android (.apk)
+- macOS (arm64 / x64)
+
+### Najważniejsze funkcje:
+- 7 kolorów tła (motywów): Czerwony, Niebieski, Zielony, Różowy, Fioletowy, Biały, Czarny
+- Import / eksport paczek modów (.mrpack / .zip)
+- Tryb lekkiego launchera (niskie zużycie zasobów w tle)
+- FPS Boost (flagi JVM G1GC, optymalizacja options.txt, mody FPS z Modrinth)`,
         draft: false,
         prerelease: false
       })
@@ -1809,31 +2930,37 @@ ipcMain.handle('release-update', async (event) => {
     const releaseId = releaseData.id;
 
     if (mainWindow) {
-      mainWindow.webContents.send('release-status', `[4/4] Przesyłanie pliku instalatora na serwery GitHub...`);
+      mainWindow.webContents.send('release-status', `[5/5] Przesyłanie plików instalatora na serwery GitHub...`);
     }
 
-    // 4. Przesłanie skompilowanego pliku .exe do utworzonego wydania
-    const fileBuffer = fs.readFileSync(installerPath);
-    const uploadUrl = `https://uploads.github.com/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(installerFile)}`;
+    // 4. Przesłanie skompilowanych plików do utworzonego wydania
+    const uploadAsset = async (filePath, assetName) => {
+      if (!fs.existsSync(filePath)) return;
+      const fileBuffer = fs.readFileSync(filePath);
+      const uploadUrl = `https://uploads.github.com/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`;
+      const upRes = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': `token ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': fileBuffer.length,
+          'User-Agent': 'GG-Launcher-Developer'
+        },
+        body: fileBuffer
+      });
+      if (!upRes.ok) {
+        const errorText = await upRes.text();
+        throw new Error(`Błąd uploadu ${assetName}: ${errorText}`);
+      }
+    };
 
-    const uploadRes = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `token ${token}`,
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': fileBuffer.length,
-        'User-Agent': 'GG-Launcher-Developer'
-      },
-      body: fileBuffer
-    });
-
-    if (!uploadRes.ok) {
-      const errorText = await uploadRes.text();
-      throw new Error(`Błąd GitHub API (Asset Upload): ${errorText}`);
+    await uploadAsset(installerPath, installerFile);
+    if (fs.existsSync(linuxPath)) {
+      await uploadAsset(linuxPath, linuxFile);
     }
 
     if (mainWindow) {
-      mainWindow.webContents.send('release-status', `✓ Sukces! Aktualizacja v${newVersion} została opublikowana.`);
+      mainWindow.webContents.send('release-status', `✓ Sukces! Aktualizacja v${newVersion} została opublikowana na GitHubie dla Windows i Linux!`);
     }
 
     return { success: true, version: newVersion };
@@ -1841,6 +2968,394 @@ ipcMain.handle('release-update', async (event) => {
     if (mainWindow) {
       mainWindow.webContents.send('release-status', `❌ Błąd: ${err.message}`);
     }
+    return { success: false, error: err.message };
+  }
+});
+
+// ─── Real Server Status (HazardSMP2115.aternos.me) ───────────────────────────
+ipcMain.handle('get-server-status', async (event, ip) => {
+  const host = String(ip || 'HazardSMP2115.aternos.me').trim();
+  if (!host) return { online: false, playersOnline: 0, playersMax: 0 };
+
+  // Primary API: mcsrvstat.us v3 (handles Aternos & Java servers well)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`https://api.mcsrvstat.us/3/${encodeURIComponent(host)}`, {
+      headers: { 'User-Agent': 'GG-Launcher/1.0.4' },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data.online === 'boolean') {
+        const playersOnline = data.players && typeof data.players.online === 'number' ? data.players.online : 0;
+        const playersMax = data.players && typeof data.players.max === 'number' ? data.players.max : 0;
+        const version = data.version || '';
+        const motd = data.motd && Array.isArray(data.motd.clean) ? data.motd.clean.join(' ') : '';
+        return { online: data.online, playersOnline, playersMax, version, motd };
+      }
+    }
+  } catch (err) {
+    // Fallback below
+  }
+
+  // Fallback API: mcstatus.io v2
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`https://api.mcstatus.io/v2/status/java/${encodeURIComponent(host)}`, {
+      headers: { 'User-Agent': 'GG-Launcher/1.0.4' },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data.online === 'boolean') {
+        return {
+          online: data.online,
+          playersOnline: data.players?.online ?? 0,
+          playersMax: data.players?.max ?? 0,
+          version: data.version?.name_clean || '',
+          motd: data.motd?.clean || ''
+        };
+      }
+    }
+  } catch (err) {
+    // Return offline if both APIs fail
+  }
+
+  return { online: false, playersOnline: 0, playersMax: 0 };
+});
+
+// ─── Built-in Discord Rich Presence (Zero-dependency IPC) ────────────────────
+const net = require('net');
+// Możesz podmienić to ID na własne z https://discord.com/developers/applications (nazwa aplikacji: "GG Launcher")
+const DISCORD_CLIENT_ID = process.env.GG_DISCORD_CLIENT_ID || '1565684137174638753';
+
+let discordSocket = null;
+let discordReady = false;
+let discordConnecting = false;
+let discordStartTime = Math.floor(Date.now() / 1000);
+let currentDiscordActivity = {
+  details: 'W GG Launcher v1.0.4',
+  state: 'Przegląda launcher',
+  startTimestamp: discordStartTime
+};
+
+function encodeDiscordPacket(op, payload) {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8');
+  const packet = Buffer.alloc(8 + data.length);
+  packet.writeInt32LE(op, 0);
+  packet.writeInt32LE(data.length, 4);
+  data.copy(packet, 8);
+  return packet;
+}
+
+function getDiscordPipePath(index) {
+  if (process.platform === 'win32') {
+    return `\\\\?\\pipe\\discord-ipc-${index}`;
+  }
+  const dir = process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || process.env.TMP || process.env.TEMP || '/tmp';
+  return path.join(dir, `discord-ipc-${index}`);
+}
+
+function sendDiscordActivity(activity) {
+  if (!discordSocket || !discordReady) return false;
+  try {
+    const payload = {
+      cmd: 'SET_ACTIVITY',
+      args: {
+        pid: process.pid,
+        activity: {
+          details: activity.details || 'W GG Launcher v1.0.4',
+          state: activity.state || 'Gotowy do gry',
+          timestamps: {
+            start: activity.startTimestamp || discordStartTime
+          },
+          assets: {
+            large_text: 'GG Launcher v1.0.4'
+          }
+        }
+      },
+      nonce: String(Date.now())
+    };
+    discordSocket.write(encodeDiscordPacket(1, payload));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function connectDiscordIPC(pipeIndex = 0) {
+  if (discordConnecting || discordReady || pipeIndex > 9) return;
+  discordConnecting = true;
+
+  const pipePath = getDiscordPipePath(pipeIndex);
+  const socket = net.createConnection(pipePath);
+  let buffer = Buffer.alloc(0);
+
+  socket.once('connect', () => {
+    discordSocket = socket;
+    discordConnecting = false;
+    try {
+      socket.write(encodeDiscordPacket(0, { v: 1, client_id: DISCORD_CLIENT_ID }));
+    } catch (e) {
+      socket.destroy();
+    }
+  });
+
+  socket.on('data', (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 8) {
+      const op = buffer.readInt32LE(0);
+      const len = buffer.readInt32LE(4);
+      if (buffer.length < 8 + len) break;
+      const body = buffer.slice(8, 8 + len).toString('utf8');
+      buffer = buffer.slice(8 + len);
+      try {
+        const msg = JSON.parse(body);
+        if (op === 1 && msg.evt === 'READY') {
+          discordReady = true;
+          sendDiscordActivity(currentDiscordActivity);
+        } else if (op === 1 && msg.evt === 'ERROR') {
+          console.error('[DISCORD RPC ERROR]', msg.data || msg);
+        }
+      } catch (e) {}
+    }
+  });
+
+  socket.on('error', () => {
+    discordConnecting = false;
+    if (discordSocket === socket) {
+      discordSocket = null;
+      discordReady = false;
+    }
+    if (!discordReady && pipeIndex < 9) {
+      connectDiscordIPC(pipeIndex + 1);
+    }
+  });
+
+  socket.on('close', () => {
+    discordConnecting = false;
+    if (discordSocket === socket) {
+      discordSocket = null;
+      discordReady = false;
+    }
+  });
+}
+
+ipcMain.handle('set-discord-presence', (event, options) => {
+  const { details, state, resetTimer } = options || {};
+  if (resetTimer) discordStartTime = Math.floor(Date.now() / 1000);
+  currentDiscordActivity = {
+    details: details || 'W GG Launcher v1.0.4',
+    state: state || 'Przegląda launcher',
+    startTimestamp: discordStartTime
+  };
+  if (!discordReady) {
+    connectDiscordIPC(0);
+    return { success: false, connected: false };
+  }
+  const ok = sendDiscordActivity(currentDiscordActivity);
+  return { success: ok, connected: discordReady };
+});
+
+ipcMain.handle('get-discord-status', () => {
+  return { connected: discordReady };
+});
+
+app.whenReady().then(() => {
+  setTimeout(() => connectDiscordIPC(0), 2000);
+  setInterval(() => {
+    if (!discordReady && !discordConnecting) {
+      connectDiscordIPC(0);
+    }
+  }, 15000);
+});
+
+app.on('before-quit', () => {
+  if (discordSocket) {
+    try { discordSocket.destroy(); } catch (e) {}
+    discordSocket = null;
+    discordReady = false;
+  }
+});
+
+// ─── Crash Log Analyzer (Auto-diagnoza Exit Code 1) ──────────────────────────
+ipcMain.handle('analyze-crash', async (event, options) => {
+  try {
+    const { gameDirectory, exitCode } = options || {};
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+
+    const latestLogPath = path.join(gameRoot, 'logs', 'latest.log');
+    const crashDir = path.join(gameRoot, 'crash-reports');
+
+    let latestCrashPath = null;
+    let rawReport = '';
+
+    if (fs.existsSync(crashDir)) {
+      const files = fs.readdirSync(crashDir)
+        .filter(f => f.endsWith('.txt'))
+        .map(f => ({ name: f, full: path.join(crashDir, f), mtime: fs.statSync(path.join(crashDir, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+      if (files.length > 0) {
+        latestCrashPath = files[0].full;
+        rawReport = fs.readFileSync(latestCrashPath, 'utf8').slice(0, 12000);
+      }
+    }
+
+    if (!rawReport && fs.existsSync(latestLogPath)) {
+      const content = fs.readFileSync(latestLogPath, 'utf8');
+      rawReport = content.slice(-12000);
+    }
+
+    if (!rawReport) {
+      return {
+        success: true,
+        summary: `Gra zamknęła się z kodem wyjścia ${exitCode ?? 1}`,
+        reason: 'Nie znaleziono pliku latest.log ani raportu w folderze crash-reports.',
+        suggestion: 'Uruchom grę ponownie i sprawdź zakładkę Konsola, aby zobaczyć dokładne komunikaty.',
+        rawReport: `Brak logów w ${gameRoot}`
+      };
+    }
+
+    const lower = rawReport.toLowerCase();
+    let summary = `Crash gry (kod wyjścia ${exitCode ?? 1})`;
+    let reason = 'Wykryto nieznany błąd podczas uruchamiania lub gry.';
+    let suggestion = 'Skopiuj raport do schowka i sprawdź ostatnie dodane mody lub ustawienia pamięci RAM.';
+
+    // 1. Out of memory
+    if (lower.includes('outofmemoryerror') || lower.includes('java heap space')) {
+      summary = 'Za mało przypisanego RAM-u';
+      reason = 'Minecraft zużył całą przydzieloną pamięć RAM (java.lang.OutOfMemoryError).';
+      suggestion = 'Wejdź w Ustawienia i zwiększ limit RAM (np. do 4–6 GB, albo 8 GB dla dużych paczek modów).';
+    }
+    // 2. Incompatible Java version
+    else if (lower.includes('unsupportedclassversionerror') || lower.includes('class file version')) {
+      summary = 'Niezgodna wersja Javy';
+      reason = 'Ta wersja Minecrafta lub jeden z modów wymaga nowszej lub starszej wersji Javy.';
+      suggestion = 'Wyczyść ręczną ścieżkę Javy w Ustawieniach — GG Launcher automatycznie użyje odpowiedniej Javy (8 / 17 / 21).';
+    }
+    // 3. Missing mod / dependency
+    else if (lower.includes('missing or unsupported mandatory dependencies') || lower.includes('requires ') || lower.includes('geckolib') || lower.includes('fabric-api')) {
+      const depMatch = rawReport.match(/Mod\s+'([^']+)'\s+\([^)]+\)\s+requires\s+[^\n]*?'([^']+)'/i)
+        || rawReport.match(/requires\s+([a-z0-9_-]{3,})\s+to\s+be\s+installed/i);
+      const missingName = lower.includes('geckolib') ? 'GeckoLib'
+        : lower.includes('architectury') ? 'Architectury API'
+        : lower.includes('cloth-config') ? 'Cloth Config'
+        : lower.includes('fabric-api') ? 'Fabric API'
+        : (depMatch ? (depMatch[2] || depMatch[1]) : 'wymagany mod biblioteczny');
+      summary = `Brakuje moda: ${missingName}`;
+      reason = `Jeden z zainstalowanych modów wymaga dodatkowej biblioteki (${missingName}), której nie ma w folderze mods.`;
+      suggestion = `Zainstaluj brakujący mod „${missingName}” w zakładce GG Mods (dla tej samej wersji Minecrafta).`;
+    }
+    // 4. Duplicate mod
+    else if (lower.includes('duplicate mod') || lower.includes('found duplicate mods') || lower.includes('multiple mods with id')) {
+      summary = 'Zduplikowany mod w folderze mods';
+      reason = 'W folderze mods znajdują się dwie kopie lub dwie różne wersje tego samego moda.';
+      suggestion = 'Usuń starszą/zduplikowaną wersję pliku .jar z folderu mods.';
+    }
+    // 5. GPU / OpenGL / GLFW
+    else if (lower.includes('pixel format not accelerated') || lower.includes('glfw error') || lower.includes('opengl')) {
+      summary = 'Błąd sterowników karty graficznej (OpenGL)';
+      reason = 'Nie udało się zainicjować okna gry lub sterownika graficznego.';
+      suggestion = 'Zaktualizuj sterowniki karty graficznej (NVIDIA / AMD / Intel) i upewnij się, że gra nie odpala się przez zdalny pulpit.';
+    }
+    // 6. Mixin failure
+    else if (lower.includes('mixinapplyerror') || lower.includes('mixin transformation')) {
+      summary = 'Konflikt modów (błąd Mixin)';
+      reason = 'Dwa mody próbują zmienić ten sam fragment kodu gry lub mod jest z innej wersji Minecrafta.';
+      suggestion = 'Sprawdź, czy wszystkie mody pasują do Twojej wersji Minecrafta i loadera (Fabric / Quilt / Forge).';
+    }
+
+    return {
+      success: true,
+      summary,
+      reason,
+      suggestion,
+      reportFile: latestCrashPath || latestLogPath,
+      rawReport
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// ─── Clear Cache / Old Temporary Files ───────────────────────────────────────
+ipcMain.handle('clear-cache', async (event, options) => {
+  try {
+    const { gameDirectory } = options || {};
+    const gameRoot = gameDirectory || path.join(app.getPath('appData'), '.minecraft');
+    const targets = [
+      path.join(gameRoot, '.gglauncher', 'cache'),
+      path.join(gameRoot, 'webcache'),
+      path.join(gameRoot, 'webcache2'),
+      path.join(gameRoot, 'crash-reports'),
+      path.join(gameRoot, 'logs')
+    ];
+
+    let freedBytes = 0;
+    let removedFiles = 0;
+
+    function deleteContents(dir) {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        try {
+          if (entry.isDirectory()) {
+            deleteContents(full);
+            fs.rmdirSync(full);
+          } else {
+            freedBytes += fs.statSync(full).size;
+            fs.unlinkSync(full);
+            removedFiles++;
+          }
+        } catch (e) {}
+      }
+    }
+
+    for (const t of targets) deleteContents(t);
+
+    // Clear Electron session cache as well
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try { await mainWindow.webContents.session.clearCache(); } catch (e) {}
+    }
+
+    const freedMB = (freedBytes / (1024 * 1024)).toFixed(2);
+    return { success: true, freedMB, removedFiles };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// ─── Manual Update Check + Auto-Install (GitHub Releases / electron-updater style) ──
+ipcMain.handle('check-updates-manual', async () => {
+  try {
+    const pkg = require('./package.json');
+    const update = await checkForUpdates();
+    if (update) {
+      return { success: true, hasUpdate: true, currentVersion: pkg.version, latestVersion: update.version, downloadUrl: update.downloadUrl };
+    }
+    return { success: true, hasUpdate: false, currentVersion: pkg.version, latestVersion: pkg.version };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('install-update-now', async (event, options) => {
+  try {
+    const { downloadUrl, version } = options || {};
+    if (!downloadUrl) return { success: false, error: 'Brak linku do pobrania aktualizacji.' };
+    const dest = path.join(app.getPath('temp'), `GG-Launcher-Setup-${version || 'latest'}.exe`);
+    await downloadUpdateFile(downloadUrl, dest, (pct) => {
+      if (mainWindow) mainWindow.webContents.send('update-download-progress', pct);
+    });
+    const { spawn } = require('child_process');
+    spawn(dest, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 800);
+    return { success: true };
+  } catch (err) {
     return { success: false, error: err.message };
   }
 });
