@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Seasonal New Year's Eve fireworks background (v1.0.4 only - remove in v1.0.5) -->
+  <canvas id="sylwester-canvas" class="sylwester-canvas hidden" aria-hidden="true"></canvas>
   <!-- Custom Frameless Window Title Bar -->
   <header class="title-bar">
     <div class="brand">
@@ -50,13 +52,19 @@
         <button class="nav-item" data-tab="tab-skins">
           <span class="icon">&#128085;</span> Skórki
         </button>
+        <button class="nav-item" data-tab="tab-stats">
+          <span class="icon">&#128202;</span> Statystyki
+        </button>
+        <button class="nav-item" data-tab="tab-updates">
+          <span class="icon">&#128260;</span> Aktualizacje
+        </button>
       </nav>
       <div class="sidebar-footer">
         <div class="status-indicator">
           <span class="indicator-dot online"></span>
           <span id="launcher-status-text">Gotowy do gry</span>
         </div>
-        <div class="launcher-version">v1.0.0</div>
+        <div class="launcher-version">v1.0.4</div>
       </div>
     </aside>
 
@@ -114,8 +122,28 @@
               </div>
             </div>
 
+            <!-- Modloader / Engine Selection -->
+            <div class="form-group" style="margin-top: 10px;">
+              <label for="loader-select">Silnik gry (Modloader)</label>
+              <div class="input-wrapper">
+                <span class="input-icon">&#9881;</span>
+                <select id="loader-select">
+                  <option value="Vanilla" selected>Vanilla (Klasyczny Minecraft)</option>
+                  <option value="Fabric">Fabric Loader</option>
+                  <option value="Quilt">Quilt Loader</option>
+                  <option value="GGLoader">GG Loader (Własny)</option>
+                  <option value="Forge">Minecraft Forge</option>
+                  <option value="NeoForge">NeoForge</option>
+                </select>
+              </div>
+            </div>
+
             <!-- Launcher Actions -->
             <div class="launch-action-container">
+              <div class="launch-quick-badges">
+                <span id="badge-fps-boost" class="quick-pill hidden">&#9889; FPS Boost ON</span>
+                <span id="badge-lite-mode" class="quick-pill hidden">&#127807; Tryb Lekki</span>
+              </div>
               <button id="btn-launch" class="launch-btn btn-glowing">
                 <span class="btn-text">URUCHOM GRĘ</span>
               </button>
@@ -142,10 +170,19 @@
             
             <div class="server-status-card">
               <div class="server-info">
-                <span class="server-ip">mc.ggnetwork.pl</span>
-                <span class="server-ping">Online: 412/1000</span>
+                <span class="server-ip" id="server-ip-display">HazardSMP2115.aternos.me</span>
+                <span class="server-ping" id="server-ping-display">Sprawdzanie statusu...</span>
               </div>
               <button class="btn btn-secondary btn-sm" id="btn-copy-ip">Kopiuj IP</button>
+            </div>
+
+            <!-- Mini News / Changelog Bar -->
+            <div id="mini-changelog-bar" class="settings-card" style="margin-top: 10px; padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid rgba(250, 204, 21, 0.25);">
+              <div style="font-size: 11px; line-height: 1.4;">
+                <strong style="color: var(--color-accent);">GG Launcher v1.0.4:</strong>
+                <span id="mini-changelog-text">Sylwester 🎆, Discord RPC, Quilt, GG Loader, Auto-Java, Statystyki!</span>
+              </div>
+              <button id="btn-open-updates-tab" class="btn btn-secondary btn-sm" type="button" style="white-space: nowrap; font-size: 10px;">Zmiany</button>
             </div>
 
             <!-- Skin Face Cutter -->
@@ -262,17 +299,126 @@
               </div>
             </div>
 
+            <!-- Background Theme Colors -->
+            <div class="settings-card settings-card-wide">
+              <h3>Kolor Tła (Motyw)</h3>
+              <p class="settings-desc">Wybierz kolor tła launchera. Zmiana działa od razu i zapisuje się automatycznie.</p>
+              <div id="theme-swatch-grid" class="theme-swatch-grid">
+                <button type="button" class="theme-swatch-btn" data-theme="red">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #ef4444, #7f1d1d);"></span> Czerwony
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="blue">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #3b82f6, #1e3a8a);"></span> Niebieski
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="green">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #22c55e, #14532d);"></span> Zielony
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="pink">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #ec4899, #831843);"></span> Różowy
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="purple">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #a855f7, #4c1d95);"></span> Fioletowy
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="white">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #ffffff, #cbd5e1); border: 1px solid #94a3b8;"></span> Biały
+                </button>
+                <button type="button" class="theme-swatch-btn active" data-theme="black">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #1f2937, #070709); border: 1px solid #4b5563;"></span> Czarny
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="cyan">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #06b6d4, #083344);"></span> Cyjanowy
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="orange">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #f97316, #7c2d12);"></span> Pomarańczowy
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="gold">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #eab308, #713f12);"></span> Złoty
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="emerald">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #10b981, #064e3b);"></span> Szmaragdowy
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="sunset">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #fb7185, #f97316, #4c1d95);"></span> Zachód słońca
+                </button>
+                <button type="button" class="theme-swatch-btn" data-theme="cyber">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #22d3ee, #e879f9, #090d16);"></span> Cyberpunk
+                </button>
+                <!-- v1.0.4 only (remove in v1.0.5) -->
+                <button type="button" class="theme-swatch-btn" data-theme="sylwester">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #facc15, #f97316, #312e81); border: 1px solid #fbbf24;"></span> Sylwester 🎆
+                </button>
+              </div>
+            </div>
+
+            <!-- Low Resource Usage -->
+            <div class="settings-card">
+              <h3>&#127807; Lekki Launcher (Niskie zużycie zasobów)</h3>
+              <p class="settings-desc">Utrzymuje launcher lekki i szybki, żeby nie zamulał komputera podczas gry.</p>
+              <div class="settings-toggles">
+                <label class="toggle-row">
+                  <input type="checkbox" id="toggle-lite-mode">
+                  <span class="toggle-switch"></span>
+                  <span class="toggle-label">Tryb lekkiego UI (wyłącza rozmycie, animacje i ciężkie tło)</span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" id="toggle-hide-on-launch" checked>
+                  <span class="toggle-switch"></span>
+                  <span class="toggle-label">Minimalizuj i wstrzymaj launcher w tle podczas gry</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- FPS Boost -->
+            <div class="settings-card">
+              <h3>&#9889; FPS Boost</h3>
+              <p class="settings-desc">Zoptymalizowane flagi JVM (G1GC), automatyczna optymalizacja grafiki oraz mody FPS.</p>
+              <div class="settings-toggles">
+                <label class="toggle-row">
+                  <input type="checkbox" id="toggle-fps-boost">
+                  <span class="toggle-switch"></span>
+                  <span class="toggle-label">Włącz FPS Boost (flagi JVM G1GC / Aikar)</span>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" id="toggle-fps-optimize-options">
+                  <span class="toggle-switch"></span>
+                  <span class="toggle-label">Optymalizuj <code>options.txt</code> przed startem (z kopią zapasową)</span>
+                </label>
+              </div>
+              <div class="fps-boost-actions">
+                <button id="btn-install-fps-mods" class="btn btn-primary btn-sm" type="button">&#9889; Zainstaluj mody FPS</button>
+                <button id="btn-fps-restore-options" class="btn btn-secondary btn-sm" type="button">Przywróć options.txt</button>
+                <button id="btn-clear-cache" class="btn btn-secondary btn-sm" type="button">&#129529; Wyczyść cache / stare biblioteki</button>
+              </div>
+              <div id="fps-boost-status" class="settings-hint"></div>
+              <div id="clear-cache-status" class="settings-hint"></div>
+            </div>
+
             <!-- Developer Auto-Update section (Visible only in Developer Mode) -->
             <div id="dev-card" class="settings-card hidden" style="grid-column: span 2; border: 1px dashed var(--color-accent); background: rgba(255, 102, 0, 0.02); margin-top: 15px;">
               <h3 style="color: var(--color-accent);">&#128736; Panel Dewelopera - Wydawanie Aktualizacji</h3>
-              <p class="settings-desc">Widoczne tylko na Twoim komputerze dzięki plikowi <code>update_config.json</code>. Kliknij przycisk poniżej, aby automatycznie zbudować wersję produkcyjną launchera i przymusowo wypuścić nową wersję na serwery GitHub dla wszystkich graczy.</p>
+              <p class="settings-desc">Widoczne tylko na Twoim komputerze dzięki plikowi <code>update_config.json</code>. Pozwala skonfigurować token GitHub i jednym kliknięciem zbudować instalatory dla Windows 11 oraz Linuxa i opublikować je na GitHub Releases.</p>
               
+              <!-- GitHub Token Management -->
+              <div style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 12px; margin-top: 10px;">
+                <label style="font-size: 12px; font-weight: bold; color: var(--color-accent); display: block; margin-bottom: 5px;">
+                  &#128273; GitHub Personal Access Token (wymagane uprawnienie: <code>repo</code>)
+                </label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <input type="password" id="dev-token-input" placeholder="Wklej token (np. ghp_...)" style="flex: 1; padding: 8px 12px; background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #fff; font-family: monospace; font-size: 12px;" />
+                  <button id="btn-save-dev-token" class="btn btn-secondary" style="padding: 8px 14px; font-size: 12px;" type="button">Zapisz</button>
+                  <button id="btn-test-dev-token" class="btn btn-secondary" style="padding: 8px 14px; font-size: 12px;" type="button">&#128269; Sprawdź</button>
+                </div>
+                <div id="dev-token-status" style="margin-top: 8px; font-size: 11px; color: #aaa;">
+                  Wczytywanie statusu połączenia z GitHub...
+                </div>
+              </div>
+
               <div class="dev-actions" style="margin-top: 15px; display: flex; flex-direction: column; gap: 10px;">
                 <button id="btn-release-update" class="btn btn-primary" style="background: linear-gradient(135deg, #ff8c00 0%, #ff4500 100%); border: none; font-weight: bold; width: 100%; padding: 12px;" type="button">
-                  WYPUŚĆ NOWĄ AKTUALIZACJĘ (UPDATE)
+                  WYPUŚĆ NOWĄ AKTUALIZACJĘ (Windows 11 + Linux)
                 </button>
                 
-                <div id="dev-release-log" class="hidden" style="background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.05); padding: 12px; border-radius: 8px; font-family: monospace; font-size: 11px; color: #fff; line-height: 1.6; max-height: 150px; overflow-y: auto; text-align: left;">
+                <div id="dev-release-log" class="hidden" style="background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.05); padding: 12px; border-radius: 8px; font-family: monospace; font-size: 11px; color: #fff; line-height: 1.6; max-height: 180px; overflow-y: auto; text-align: left;">
                   <!-- Progress status logs will go here -->
                 </div>
               </div>
@@ -313,11 +459,11 @@
             <!-- Creator 1 -->
             <div class="creator-card">
               <div class="creator-avatar-wrapper">
-                <img src="https://minotar.net/avatar/Itzz_Sigma03/64" alt="Itzz_Sigma03" class="creator-avatar">
+                <img src="assets/faces/ItzzGabrys3.png" alt="ItzzGabrys3" class="creator-avatar" style="image-rendering: pixelated;">
               </div>
               <div class="creator-info">
                 <div class="creator-name-row">
-                  <span class="creator-name">Itzz_Sigma03</span>
+                  <span class="creator-name">ItzzGabrys3</span>
                   <span class="verified-badge" title="Zweryfikowany Właściciel">&#10003;</span>
                 </div>
                 <span class="creator-role">Właściciel GG Launchera</span>
@@ -327,7 +473,7 @@
             <!-- Creator 2 -->
             <div class="creator-card">
               <div class="creator-avatar-wrapper">
-                <img src="https://minotar.net/avatar/MHF_Robot/64" alt="Antigravity" class="creator-avatar">
+                <img src="assets/faces/Antigravity.png" alt="Antigravity" class="creator-avatar" style="image-rendering: pixelated;">
               </div>
               <div class="creator-info">
                 <div class="creator-name-row">
@@ -341,7 +487,7 @@
             <!-- Creator 3 -->
             <div class="creator-card">
               <div class="creator-avatar-wrapper">
-                <img src="https://minotar.net/avatar/Dawidek_ProKoks/64" alt="Dawidek_ProKoks" class="creator-avatar">
+                <img src="assets/faces/Dawidek_ProKoks.png" alt="Dawidek_ProKoks" class="creator-avatar" style="image-rendering: pixelated;">
               </div>
               <div class="creator-info">
                 <div class="creator-name-row">
@@ -349,6 +495,34 @@
                   <span class="verified-badge" title="Zweryfikowany Tester">&#10003;</span>
                 </div>
                 <span class="creator-role">Pierwszy beta tester GG Launchera</span>
+              </div>
+            </div>
+
+            <!-- Creator 4 -->
+            <div class="creator-card">
+              <div class="creator-avatar-wrapper">
+                <img src="assets/faces/Czomiq.png" alt="Czomiq" class="creator-avatar" style="image-rendering: pixelated;" onerror="this.src='https://minotar.net/avatar/MHF_Steve/64'">
+              </div>
+              <div class="creator-info">
+                <div class="creator-name-row">
+                  <span class="creator-name">Czomiq</span>
+                  <span class="verified-badge" title="Pogromca bossa Gabrys.EXE">&#10003;</span>
+                </div>
+                <span class="creator-role">Zabił bossa Gabrys.EXE (Beta Tester)</span>
+              </div>
+            </div>
+
+            <!-- Creator 5 -->
+            <div class="creator-card">
+              <div class="creator-avatar-wrapper">
+                <img src="assets/faces/Niunia_slay.png" alt="Niunia_slay" class="creator-avatar" style="image-rendering: pixelated;" onerror="this.src='https://minotar.net/avatar/MHF_Steve/64'">
+              </div>
+              <div class="creator-info">
+                <div class="creator-name-row">
+                  <span class="creator-name">Niunia_slay</span>
+                  <span class="verified-badge" title="Pogromczyni bossa Gabrys.EXE">&#10003;</span>
+                </div>
+                <span class="creator-role">Zabiła bossa Gabrys.EXE (Beta Tester)</span>
               </div>
             </div>
           </div>
@@ -364,7 +538,7 @@
               <h3 class="panel-sub-title-custom">Moje Modpacki</h3>
               
               <!-- Modpack Creation -->
-              <div class="new-modpack-form-container" style="margin-bottom: 15px; display: flex; flex-direction: column; gap: 8px;">
+              <div class="new-modpack-form-container" style="margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px;">
                 <div class="new-modpack-form" style="display: flex; gap: 8px;">
                   <input type="text" id="new-modpack-name" placeholder="Nazwa nowego modpacka..." style="flex: 1; font-size: 11px;">
                 </div>
@@ -374,11 +548,17 @@
                   </select>
                   <select id="new-modpack-loader" style="width: 100px; font-size: 11px; background: var(--color-bg-input); border: 1px solid var(--color-border); color: var(--color-white); border-radius: 6px; padding: 6px 8px; outline: none; transition: border-color 0.2s; cursor: pointer;">
                     <option value="Fabric" selected>Fabric</option>
+                    <option value="Quilt">Quilt</option>
+                    <option value="GGLoader">GG Loader</option>
                     <option value="Forge">Forge</option>
                     <option value="NeoForge">NeoForge</option>
                     <option value="Vanilla">Vanilla</option>
                   </select>
                   <button id="btn-create-modpack" class="btn btn-primary btn-sm" type="button" style="padding: 6px 12px;">Stwórz</button>
+                </div>
+                <div class="modpack-io-bar">
+                  <button id="btn-import-modpack" class="btn btn-secondary btn-sm" type="button" title="Importuj paczkę .mrpack lub .zip">&#128229; Importuj (.mrpack / .zip)</button>
+                  <button id="btn-export-modpack" class="btn btn-secondary btn-sm" type="button" title="Eksportuj aktywny modpack">&#128228; Eksportuj</button>
                 </div>
               </div>
 
@@ -538,35 +718,116 @@
 
             <button id="btn-skins-save" class="btn btn-primary" style="width: 100%; padding: 12px; margin-top: 10px; font-weight: bold;" disabled>ZAPISZ NOWĄ SKÓRKĘ</button>
 
-            <!-- SkinsRestorer / Multiplayer section -->
-            <div class="skins-restorer-section" style="margin-top: 15px; border-top: 1px solid rgba(255, 255, 255, 0.05); padding-top: 15px;">
-              <h4 style="margin: 0 0 8px 0; color: #fff; font-size: 13px; display: flex; align-items: center; gap: 6px;">
-                <span>🌐</span> Gra na serwerach multiplayer (SkinsRestorer)
+            <!-- Built-in GG Skins info -->
+            <div class="skins-builtin-info" style="margin-top: 15px; border-top: 1px solid rgba(255, 255, 255, 0.05); padding-top: 15px;">
+              <h4 style="margin: 0 0 6px 0; color: #fff; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                <span>&#10024;</span> Wbudowany system skinów GG Launcher
               </h4>
-              <p style="font-size: 11px; color: var(--color-text-secondary); margin: 0 0 10px 0; line-height: 1.4;">
-                Chcesz, aby inni gracze na serwerze widzieli Twój skin? Wygeneruj komendę dla wtyczki <strong>SkinsRestorer</strong> i wklej ją na czacie serwera!
+              <p style="font-size: 11px; color: var(--color-text-secondary); margin: 0; line-height: 1.5;">
+                Nie musisz instalować żadnych dodatkowych wtyczek. Po zapisaniu skórki zostanie ona automatycznie użyta w Twoim koncie i zastosowana podczas uruchamiania gry.
               </p>
-              <div id="skins-restorer-generator" style="display: flex; flex-direction: column; gap: 8px;">
-                <button id="btn-skins-generate-url" class="btn btn-secondary" style="width: 100%; padding: 10px; font-weight: bold; font-size: 11px;" type="button">
-                  WYGENERUJ KOMENDĘ DLA SERWERA (/skin url)
-                </button>
-                <div id="skins-restorer-result" class="hidden" style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.05); padding: 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 6px;">
-                  <div style="font-size: 9px; color: var(--color-accent); font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;">Wklej na czacie w grze:</div>
-                  <div style="display: flex; gap: 6px;">
-                    <input type="text" id="skins-restorer-cmd-input" readonly style="flex: 1; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 6px 10px; color: #fff; font-family: monospace; font-size: 11px; outline: none;" value="">
-                    <button id="btn-skins-copy-cmd" class="btn btn-primary" style="padding: 6px 12px; font-size: 11px; font-weight: bold; min-width: 80px;" type="button">KOPIUJ</button>
-                  </div>
-                  <span style="font-size: 9px; color: var(--color-text-secondary); opacity: 0.8;">Skopiuj, otwórz czat na serwerze (klawisz <strong>T</strong>) i wklej (<strong>Ctrl+V</strong>)</span>
-                </div>
-              </div>
             </div>
 
           </div>
         </div>
       </section>
 
+      <!-- ═══════════════════════════════════════ STATS TAB ═══════════════════════════════════════ -->
+      <section id="tab-stats" class="tab-content hidden">
+        <div class="panel glass" style="max-width: 780px; margin: 0 auto;">
+          <h2 class="panel-title">&#128202; Statystyki gry</h2>
+          <p class="panel-subtitle" style="margin-bottom: 18px;">Licznik czasu gry per wersja / paczka modów oraz łączny czas w GG Launcherze.</p>
+
+          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px;">
+            <div class="settings-card" style="text-align: center;">
+              <div style="font-size: 11px; color: var(--color-text-secondary); margin-bottom: 4px;">Łączny czas gry</div>
+              <div id="stats-total-time" style="font-size: 22px; font-weight: 800; color: var(--color-accent);">0 min</div>
+            </div>
+            <div class="settings-card" style="text-align: center;">
+              <div style="font-size: 11px; color: var(--color-text-secondary); margin-bottom: 4px;">Liczba sesji</div>
+              <div id="stats-total-sessions" style="font-size: 22px; font-weight: 800; color: #fff;">0</div>
+            </div>
+            <div class="settings-card" style="text-align: center;">
+              <div style="font-size: 11px; color: var(--color-text-secondary); margin-bottom: 4px;">Ulubiona wersja</div>
+              <div id="stats-top-instance" style="font-size: 16px; font-weight: 700; color: #4ade80; word-break: break-word;">Brak danych</div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3 style="margin-bottom: 10px;">Czas gry per instancja</h3>
+            <div id="stats-instances-list" style="display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <div style="color: var(--color-text-secondary);">Zagraj w pierwszą grę, aby zobaczyć statystyki!</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════════════════════════════════ UPDATES TAB ═══════════════════════════════════════ -->
+      <section id="tab-updates" class="tab-content hidden">
+        <div class="panel glass" style="max-width: 780px; margin: 0 auto;">
+          <h2 class="panel-title">&#128260; Aktualizacje i Changelog</h2>
+          <p class="panel-subtitle" style="margin-bottom: 16px;">Obecna wersja: <strong style="color: var(--color-accent);">GG Launcher v1.0.4</strong></p>
+
+          <div class="settings-card" style="margin-bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+            <div>
+              <h3 style="margin: 0 0 4px 0;">Automatyczny Updater</h3>
+              <div id="updater-status-text" style="font-size: 12px; color: var(--color-text-secondary);">Kliknij, aby sprawdzić nowe wydania na GitHub.</div>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button id="btn-check-updates" class="btn btn-secondary btn-sm" type="button">Sprawdź aktualizacje</button>
+              <button id="btn-install-update" class="btn btn-primary btn-sm hidden" type="button">Zainstaluj i zrestartuj</button>
+            </div>
+          </div>
+
+          <div class="settings-card" style="margin-bottom: 12px;">
+            <h3 style="color: var(--color-accent); margin-bottom: 8px;">v1.0.4 — Aktualizacja Sylwestrowa 🎆</h3>
+            <ul style="font-size: 12px; color: var(--color-text-secondary); line-height: 1.7; padding-left: 18px; margin: 0;">
+              <li>Sylwestrowe tło z animacją fajerwerków (tylko w v1.0.4) + 6 nowych kolorów tła</li>
+              <li>Discord Rich Presence (widoczność GG Launchera i wersji Minecrafta na Discordzie)</li>
+              <li>Zapamiętywanie ostatniej granej wersji zamiast domyślnego modpacka</li>
+              <li>Prawdziwy status serwera <code>HazardSMP2115.aternos.me</code> (online/offline + gracze)</li>
+              <li>Naprawiony FPS Boost (auto-instalacja modów + optymalizacja <code>options.txt</code> + auto-przełączenie na Fabric)</li>
+              <li>Wbudowany system skinów bez SkinsRestorer + nowe twarze twórców i nick <code>ItzzGabrys3</code></li>
+              <li>Wsparcie dla <strong>Quilt</strong> i własnego silnika <strong>GG Loader</strong></li>
+              <li>Naprawiony GG AI Mod (generuje pełny wieloplikowy projekt Gradle zamiast 1 skryptu)</li>
+              <li>Auto-Java (automatyczne pobieranie Adoptium JRE 8 / 17 / 21 do osobnego folderu)</li>
+              <li>Auto-diagnoza crashy (exit code 1) z przyciskiem kopiowania raportu</li>
+              <li>Nowe zakładki: <strong>Statystyki</strong> oraz <strong>Aktualizacje</strong> + przycisk czyszczenia cache</li>
+            </ul>
+          </div>
+
+          <div class="settings-card">
+            <h3 style="margin-bottom: 6px;">v1.0.3</h3>
+            <p style="font-size: 12px; color: var(--color-text-secondary); margin: 0;">FPS Boost (flagi G1GC), motyw kolorystyczny, tryb lekki UI oraz import/eksport modpacków.</p>
+          </div>
+        </div>
+      </section>
+
     </main>
 
+  </div>
+
+  <!-- Crash Diagnosis Modal -->
+  <div id="crash-modal" class="modal-overlay hidden">
+    <div class="modal-content glass" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 style="color: #f87171;">&#9888; Diagnoza Crashu Minecrafta</h3>
+        <button id="btn-close-crash" class="modal-close-btn" type="button">&#10005;</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 10px;">
+        <div id="crash-summary" style="font-size: 16px; font-weight: 800; color: #fff;">Wykryto problem</div>
+        <div id="crash-reason" style="font-size: 13px; color: var(--color-text-secondary); line-height: 1.5;"></div>
+        <div style="background: rgba(74, 222, 128, 0.08); border: 1px solid rgba(74, 222, 128, 0.3); padding: 10px 12px; border-radius: 8px;">
+          <strong style="color: #4ade80; font-size: 12px;">Jak naprawić:</strong>
+          <div id="crash-suggestion" style="font-size: 12px; color: #fff; margin-top: 4px; line-height: 1.4;"></div>
+        </div>
+        <textarea id="crash-raw-report" readonly style="width: 100%; height: 110px; background: rgba(0,0,0,0.45); color: #cbd5e1; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 8px; font-family: monospace; font-size: 10px; resize: vertical;"></textarea>
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button id="btn-copy-crash-report" class="btn btn-primary btn-sm" type="button">&#128203; Skopiuj raport do schowka</button>
+          <button id="btn-dismiss-crash" class="btn btn-secondary btn-sm" type="button">Zamknij</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Accounts Manager Modal -->
