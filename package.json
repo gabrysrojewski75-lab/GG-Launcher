@@ -39,7 +39,7 @@
         "dmg",
         "zip"
       ],
-      "icon": "assets/logo.png",
+      "icon": "assets/logo-mac.png",
       "category": "public.app-category.games",
       "artifactName": "GG-Launcher-${version}-macOS-${arch}.${ext}"
     },
