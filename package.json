@@ -1,11 +1,14 @@
 {
   "name": "gg-launcher",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "description": "GG Launcher - Premium Minecraft Java Edition Launcher",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux tar.gz",
+    "dist:all": "electron-builder --win && electron-builder --linux tar.gz"
   },
   "dependencies": {
     "minecraft-launcher-core": "^3.18.2"
@@ -18,8 +21,27 @@
     "appId": "com.gglauncher.app",
     "compression": "maximum",
     "win": {
-      "target": ["portable", "nsis"],
+      "target": [
+        "portable",
+        "nsis"
+      ],
       "icon": "assets/logo.png"
+    },
+    "linux": {
+      "target": [
+        "tar.gz"
+      ],
+      "icon": "assets/logo.png",
+      "category": "Game"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "assets/logo.png",
+      "category": "public.app-category.games",
+      "artifactName": "GG-Launcher-${version}-macOS-${arch}.${ext}"
     },
     "directories": {
       "output": "dist"
@@ -27,6 +49,15 @@
     "files": [
       "**/*",
       "!dist/**/*",
+      "!Windows 11/**/*",
+      "!Windows 7/**/*",
+      "!Windows 8/**/*",
+      "!Windows 8.1/**/*",
+      "!macOS/**/*",
+      "!Linux/**/*",
+      "!mobile/**/*",
+      "!scratch/**/*",
+      "!update_config.json",
       "!node_modules/electron/**/*",
       "!node_modules/electron-builder/**/*"
     ]
